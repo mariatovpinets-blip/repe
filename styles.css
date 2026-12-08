@@ -198,3 +198,13 @@ textarea:focus { box-shadow: 0 0 0 2px var(--ink); }
 @media (prefers-reduced-motion: reduce) { .fade-in { animation: none; } .wcard { transition: none; } }
 
 [hidden] { display: none !important; }
+
+/* Быстрая сортировка */
+.seg { display: flex; background: var(--card); border-radius: 22px; padding: 4px; gap: 2px; }
+.seg button { border: 0; background: transparent; height: 36px; padding: 0 14px; border-radius: 18px; font-size: 13px; font-weight: 600; color: #8A8A86; }
+.seg button.on { background: var(--ink); color: #fff; }
+.fastgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.fchip { min-height: 64px; border: 0; border-radius: 20px; background: var(--card); padding: 12px 14px; text-align: left; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+.fchip b { font-size: 17px; font-weight: 700; word-break: break-word; }
+.fchip span { font-size: 13px; color: #B5B5B1; }
+.fchip.on { background: var(--ink); color: #fff; }

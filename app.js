@@ -267,7 +267,59 @@ function cardFace(w, opts = {}) {
   const back = opts.revealed ? `<div class="tr">${trHtml(w)}</div>${w.ex ? `<div class="ex"><i>${esc(w.ex)}</i><br>${esc(w.exRu)}</div>` : ''}` : `<div class="hint">${opts.hint || 'нажмите, чтобы увидеть перевод'}</div>`;
   return `<div class="art">${esc(w.art)}</div><div class="word ${long}">${esc(w.es)}</div>${back}`;
 }
+let fastSel = new Set();
+function sortMode() { return localStorage.getItem('repe-sortmode') || 'fast'; }
+function modeToggle() {
+  const m = sortMode();
+  return `<div class="seg" role="tablist"><button data-mode="fast" class="${m === 'fast' ? 'on' : ''}">Быстро</button><button data-mode="swipe" class="${m === 'swipe' ? 'on' : ''}">По одному</button></div>`;
+}
+function bindModeToggle() {
+  $app.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => { localStorage.setItem('repe-sortmode', b.dataset.mode); fastSel = new Set(); renderSort(); }));
+}
+function undoSort() {
+  const last = sortUndo.pop(); if (!last) return;
+  for (const id of [].concat(last)) delete S.w[id];
+  save(); renderSort();
+}
+function renderFast() {
+  const list = unsortedList();
+  const sorted = BASE.length - list.length;
+  const pct = BASE.length ? Math.round((sorted / BASE.length) * 100) : 0;
+  const group = list.slice(0, 12);
+  const c = counts();
+  $app.innerHTML = `<div class="fade-in">
+    <div class="row between">
+      <button class="icon-btn" data-act="undo" aria-label="Отменить" ${sortUndo.length ? '' : 'disabled style="opacity:.35"'}>${ICON.undo}</button>
+      ${modeToggle()}
+      <div style="width:44px"></div>
+    </div>
+    <div class="row between muted" style="font-size:13px;margin-top:14px"><span>Разобрано ${sorted} из ${BASE.length}</span><span>учу: ${c.learning}</span></div>
+    <div class="bar thin" style="margin-top:8px"><div style="width:${pct}%"></div></div>
+    <p class="muted center" style="font-size:14px;line-height:1.5;margin:16px 8px">Нажмите на слова, которые <b style="color:var(--ink)">не знаете</b>. Остальные отметятся как «знаю».</p>
+    <div class="fastgrid">${group.map((w) => {
+      const on = fastSel.has(w.id);
+      return `<button class="fchip ${on ? 'on' : ''}" data-id="${w.id}" aria-pressed="${on}"><b>${esc(full(w))}</b>${on ? `<span>${esc(w.ru)}</span>` : ''}</button>`;
+    }).join('')}</div>
+    <button class="pill block" data-act="next" style="margin-top:16px">${fastSel.size ? `Учить ${words(fastSel.size)}, остальные знаю` : 'Все знаю — дальше'}</button>
+    ${c.learning ? `<button class="link" data-act="study" style="display:block;margin:6px auto 0">Учу ${words(c.learning)} → к занятию</button>` : ''}
+  </div>`;
+  bindModeToggle();
+  $app.querySelector('[data-act="undo"]').onclick = undoSort;
+  $app.querySelector('[data-act="study"]')?.addEventListener('click', () => startSession('new'));
+  $app.querySelectorAll('.fchip').forEach((b) => b.addEventListener('click', () => {
+    const id = b.dataset.id;
+    if (fastSel.has(id)) fastSel.delete(id); else { fastSel.add(id); speak(full(BYID.get(id))); }
+    renderFast();
+  }));
+  $app.querySelector('[data-act="next"]').onclick = () => {
+    const ids = group.map((w) => w.id);
+    for (const id of ids) { if (fastSel.has(id)) markLearn(id, false); else S.w[id] = { s: 'known' }; }
+    sortUndo.push(ids); if (sortUndo.length > 50) sortUndo.shift();
+    fastSel = new Set(); save(); renderSort(); window.scrollTo(0, 0);
+  };
+}
 function renderSort() {
+  if (sortMode() === 'fast' && unsortedList().length) { renderFast(); return; }
   const list = unsortedList();
   const c = counts();
   const sorted = BASE.length - list.length;
@@ -281,10 +333,12 @@ function renderSort() {
   $app.innerHTML = `<div class="fade-in">
     <div class="row between">
       <button class="icon-btn" data-act="undo" aria-label="Отменить" ${sortUndo.length ? '' : 'disabled style="opacity:.35"'}>${ICON.undo}</button>
-      <div class="muted" style="font-size:14px">Сортировка · ${sorted} из ${BASE.length}</div>
+      ${modeToggle()}
       <button class="icon-btn" data-act="speak" aria-label="Послушать">${ICON.speak}</button>
     </div>
-    <div class="bar thin" style="margin-top:14px"><div style="width:${pct}%"></div></div>
+    <div class="row between muted" style="font-size:13px;margin-top:14px"><span>Разобрано ${sorted} из ${BASE.length}</span><span>учу: ${c.learning}</span>
+    </div>
+    <div class="bar thin" style="margin-top:8px"><div style="width:${pct}%"></div></div>
     <div class="stage">
       ${next ? `<div class="wcard behind" aria-hidden="true">${cardFace(next)}</div>` : ''}
       <div class="wcard" id="top" role="button" tabindex="0" aria-label="${esc(full(w))}">
@@ -310,7 +364,8 @@ function renderSort() {
   $app.querySelector('[data-act="learn"]').onclick = () => decide(1);
   $app.querySelector('[data-act="speak"]').onclick = () => speak(full(w));
   $app.querySelector('[data-act="study"]')?.addEventListener('click', () => startSession('new'));
-  $app.querySelector('[data-act="undo"]').onclick = () => { const id = sortUndo.pop(); if (id) { delete S.w[id]; save(); renderSort(); } };
+  $app.querySelector('[data-act="undo"]').onclick = undoSort;
+  bindModeToggle();
   const flip = () => { revealed = !revealed; top.innerHTML = `<span class="tag l">ЗНАЮ</span><span class="tag r">УЧИТЬ</span>${cardFace(w, { revealed })}`; };
   top.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } if (e.key === 'ArrowLeft') decide(-1); if (e.key === 'ArrowRight') decide(1); });
   // свайп
