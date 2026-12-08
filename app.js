@@ -46,11 +46,31 @@ function freshState() {
 }
 function load() {
   try { S = JSON.parse(localStorage.getItem(STORE)) || freshState(); } catch (e) { S = freshState(); }
-  S.settings = Object.assign({ newPerDay: 10, goal: 15 }, S.settings || {});
-  S.w = S.w || {}; S.custom = S.custom || []; S.days = S.days || {};
+  normalize();
+}
+function normalize() {
+  S.settings = Object.assign({ newPerDay: 10, goal: 15, remindHour: 20 }, S.settings || {});
+  S.w = S.w || {}; S.custom = S.custom || []; S.days = S.days || {}; S.nextCustom = S.nextCustom || 1;
+}
+function hasData(st) { return !!(st && ((st.w && Object.keys(st.w).length) || (st.days && Object.keys(st.days).length))); }
+async function syncOnStart() {
+  const remote = await Sync.pull();
+  if (remote === undefined) return; // нет связи
+  if (remote && remote.state && hasData(remote.state) && (remote.updated_at || 0) > (S.updatedAt || 0)) {
+    S = remote.state; normalize();
+    if (remote.remind_hour != null) S.settings.remindHour = remote.remind_hour;
+    localStorage.setItem(STORE, JSON.stringify(S));
+    rebuildIndex();
+    if (!['session', 'done'].includes(view.tab)) render();
+  } else if (hasData(S) && (!remote || (remote.updated_at || 0) < (S.updatedAt || 0))) {
+    if (!S.updatedAt) S.updatedAt = Date.now();
+    Sync.push(S);
+  }
 }
 let saveTimer = null;
 function save(now) {
+  S.updatedAt = Date.now();
+  if (typeof Sync !== 'undefined') Sync.schedule(() => S);
   clearTimeout(saveTimer);
   const doSave = () => { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch (e) { toast('Не удалось сохранить прогресс'); } };
   if (now) doSave(); else saveTimer = setTimeout(doSave, 400);
@@ -671,19 +691,18 @@ function renderStats() {
       <div class="setting"><span>Новых слов в день</span><div class="stepper"><button class="icon-btn outline" data-step="newPerDay:-5" aria-label="Меньше">−</button><span>${S.settings.newPerDay}</span><button class="icon-btn outline" data-step="newPerDay:5" aria-label="Больше">+</button></div></div>
     </div>
     <div class="h2">Напоминание</div>
-    <details class="card"><summary style="font-weight:700;cursor:pointer">Как настроить ежедневное напоминание</summary>
-      <ol class="muted" style="line-height:1.6;padding-left:20px;margin-bottom:0">
-        <li>Откройте приложение «Команды» на iPhone → вкладка «Автоматизация» → «+».</li>
-        <li>Выберите «Время суток», укажите время и «Ежедневно», затем «Запускать сразу».</li>
-        <li>Добавьте действие «Открыть приложение» и выберите <b>repe</b> (или «Открыть URL» со ссылкой на repe).</li>
-        <li>Готово: каждый день в это время repe будет открываться сам.</li>
-      </ol></details>
-    <div class="h2">Резервная копия</div>
+    <div class="card stack" id="remind"><div class="muted">Проверяю…</div></div>
+    <div class="h2">Синхронизация</div>
     <div class="card stack">
-      <div class="muted" style="font-size:14px;line-height:1.5">Прогресс хранится только на этом телефоне. Время от времени сохраняйте копию в файл, например в iCloud Drive.</div>
-      <div class="row"><button class="pill small light" id="exp">Сохранить копию</button><button class="pill small light" id="impBtn">Загрузить копию</button></div>
-      <input type="file" id="imp" accept="application/json,.json" hidden>
+      <div class="muted" style="font-size:14px;line-height:1.5" id="syncLabel">${Sync.label()}</div>
+      <div class="muted" style="font-size:14px;line-height:1.5">Прогресс хранится на сервере под вашим личным ключом. Чтобы продолжить на другом телефоне, скопируйте ключ и введите его там.</div>
+      <div class="row"><button class="pill small light" id="copyKey">Скопировать ключ</button><button class="pill small light" id="enterKey">Ввести ключ</button></div>
+      <div id="keyForm" hidden class="stack"><input id="keyInput" placeholder="Вставьте ключ" style="height:48px;border:1px solid var(--line);border-radius:14px;padding:0 14px;background:#fff"><button class="pill small" id="useKey">Подключить</button></div>
     </div>
+    <details class="card" style="margin-top:10px"><summary style="font-weight:700;cursor:pointer">Резервная копия в файл</summary>
+      <div class="row" style="margin-top:12px"><button class="pill small light" id="exp">Сохранить копию</button><button class="pill small light" id="impBtn">Загрузить копию</button></div>
+      <input type="file" id="imp" accept="application/json,.json" hidden>
+    </details>
     <button class="link" id="reset" style="margin-top:14px;color:#8A8A86">Сбросить весь прогресс</button>
   </div>`;
   $app.querySelectorAll('[data-step]').forEach((b) => b.addEventListener('click', () => {
@@ -693,6 +712,23 @@ function renderStats() {
     save(); renderStats();
   }));
   document.getElementById('exp').onclick = exportBackup;
+  renderRemind();
+  document.getElementById('copyKey').onclick = async () => {
+    try { await navigator.clipboard.writeText(Sync.key()); toast('Ключ скопирован. Храните его в надёжном месте'); }
+    catch (e) { const i = document.getElementById('keyInput'); document.getElementById('keyForm').hidden = false; i.value = Sync.key(); i.select(); toast('Скопируйте ключ из поля'); }
+  };
+  document.getElementById('enterKey').onclick = () => { document.getElementById('keyForm').hidden = false; document.getElementById('keyInput').value = ''; document.getElementById('keyInput').focus(); };
+  document.getElementById('useKey').onclick = async () => {
+    const k = document.getElementById('keyInput').value.trim();
+    if (k.length < 32) { toast('Ключ слишком короткий'); return; }
+    if (k === Sync.key()) { toast('Это ключ этого устройства'); return; }
+    const old = Sync.key();
+    Sync.setKey(k);
+    const remote = await Sync.pull();
+    if (!remote || !remote.state) { Sync.setKey(old); toast(remote === undefined ? 'Нет связи с сервером' : 'По этому ключу ничего не найдено'); return; }
+    S = remote.state; normalize(); localStorage.setItem(STORE, JSON.stringify(S)); rebuildIndex();
+    toast('Прогресс загружен'); go('home');
+  };
   document.getElementById('impBtn').onclick = () => document.getElementById('imp').click();
   document.getElementById('imp').onchange = importBackup;
   const reset = document.getElementById('reset');
@@ -725,6 +761,33 @@ function importBackup(e) {
   r.readAsText(f);
 }
 
+async function renderRemind() {
+  const box = document.getElementById('remind'); if (!box) return;
+  const hour = S.settings.remindHour ?? 20;
+  const stepper = `<div class="setting" style="padding:0"><span>Время</span><div class="stepper"><button class="icon-btn outline" data-hour="-1" aria-label="Раньше">−</button><span>${hour}:00</span><button class="icon-btn outline" data-hour="1" aria-label="Позже">+</button></div></div>`;
+  if (!Push.supported() || (Push.isIOS() && !Push.standalone())) {
+    box.innerHTML = `<div class="muted" style="font-size:14px;line-height:1.5">${Push.isIOS() ? 'На iPhone уведомления работают, только если repe открыт с экрана «Домой»: в Safari нажмите «Поделиться» → «На экран "Домой"» и откройте repe с иконки.' : 'Этот браузер не поддерживает уведомления.'}</div>`;
+    return;
+  }
+  const sub = await Push.current();
+  if (sub && Notification.permission === 'granted') {
+    box.innerHTML = `<div style="font-weight:700">Напоминание включено</div><div class="muted" style="font-size:14px;line-height:1.5">Придёт в ${hour}:00, только если цель дня ещё не выполнена.</div>${stepper}<button class="link" id="pushOff" style="align-self:flex-start;color:#8A8A86">Выключить</button>`;
+  } else {
+    box.innerHTML = `<div class="muted" style="font-size:14px;line-height:1.5">Одно спокойное уведомление в день, если 15 минут ещё не набраны.</div>${stepper}<button class="pill small" id="pushOn">Включить напоминание</button>`;
+  }
+  box.querySelectorAll('[data-hour]').forEach((b) => b.addEventListener('click', async () => {
+    S.settings.remindHour = (hour + +b.dataset.hour + 24) % 24; save();
+    if (sub) { try { await Push.setHour(S.settings.remindHour); } catch (e) { toast('Не удалось сохранить время, проверьте интернет'); } }
+    renderRemind();
+  }));
+  document.getElementById('pushOn')?.addEventListener('click', async () => {
+    try { await Push.enable(hour); toast('Напоминание включено'); }
+    catch (e) { toast(e.message === 'denied' ? 'Уведомления запрещены в настройках iPhone' : 'Не получилось включить, попробуйте ещё раз'); }
+    renderRemind();
+  });
+  document.getElementById('pushOff')?.addEventListener('click', async () => { await Push.disable(); toast('Напоминание выключено'); renderRemind(); });
+}
+
 /* ---------- таймер активного времени ---------- */
 ['pointerdown', 'keydown', 'touchstart'].forEach((ev) => document.addEventListener(ev, () => { lastInteraction = Date.now(); }, { passive: true }));
 let tick = 0;
@@ -738,7 +801,10 @@ setInterval(() => {
   if (before < goalSec() && d.sec >= goalSec() && !d.goalShown) { d.goalShown = true; if (view.tab === 'session') goalReachedPending = true; else toast('Цель на сегодня выполнена!'); save(true); }
   if (++tick % 5 === 0) save();
 }, 1000);
-document.addEventListener('visibilitychange', () => { if (document.hidden) save(true); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch (e) {} Sync.flush(() => S); }
+  else if (view.tab !== 'session') syncOnStart();
+});
 
 /* ---------- запуск ---------- */
 async function init() {
@@ -754,6 +820,7 @@ async function init() {
   rebuildIndex();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   go('home');
+  syncOnStart();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
