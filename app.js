@@ -643,13 +643,24 @@ function classify(items) {
   }
   return res;
 }
+function topicOf(w) { return w.t || (window.REPE_LESSON_TOPICS || {})[w.es] || ''; }
+let addTopic = '';
+function lessonTopicBar(all) {
+  const cnt = {}; for (const id of all) { const t = topicOf(BYID.get(id)) || 'none'; cnt[t] = (cnt[t] || 0) + 1; }
+  const chip = (id, label, n) => `<button class="tchip ${addTopic === id ? 'on' : ''}" data-atopic="${id}">${esc(label)} <span>${n}</span></button>`;
+  const list = (window.REPE_TOPICS || []).filter(([id]) => cnt[id]);
+  if (cnt.none) list.push(['none', 'Без темы']);
+  return `<div class="tbar" id="abar" style="margin-bottom:10px">${chip('', 'Все', all.length)}${list.map(([id, label]) => chip(id, label, cnt[id])).join('')}</div>`;
+}
 function renderAdd(summary) {
-  const mine = Object.keys(S.w).filter((id) => S.w[id].tutor && BYID.has(id) && !BYID.get(id).pending).sort((a, b) => (S.w[b].order || 0) - (S.w[a].order || 0));
+  const mineAll = Object.keys(S.w).filter((id) => S.w[id].tutor && BYID.has(id) && !BYID.get(id).pending).sort((a, b) => (S.w[b].order || 0) - (S.w[a].order || 0));
+  if (addTopic && !mineAll.some((id) => (topicOf(BYID.get(id)) || 'none') === addTopic)) addTopic = '';
+  const mine = addTopic ? mineAll.filter((id) => (topicOf(BYID.get(id)) || 'none') === addTopic) : mineAll;
   const pending = S.custom.filter((c) => c.pending);
   $app.innerHTML = `<div class="fade-in">
     <h1 class="h1">Слова с урока</h1>
     <p class="muted" style="line-height:1.5;margin:8px 0 14px">Вставьте список целиком, по слову на строку: <b>palabra — перевод</b>. Можно с английским переводом от репетитора: слова из базы сразу получат русский перевод, а остальные попадут в «Ждут перевода». Можно и загрузить файл .txt или .csv.</p>
-    <textarea id="input" placeholder="madrugar — to get up earlyplaceholder="madrugar — to get up early&#10;la sobremesa — after-meal chat&#10;majo — nice, lovely"#10;la sobremesa — беседа после едыplaceholder="madrugar — to get up early&#10;la sobremesa — after-meal chat&#10;majo — nice, lovely"#10;majo — милый, славный"></textarea>
+    <textarea id="input" placeholder="madrugar — вставать рано&#10;la sobremesa — беседа после еды&#10;majo — милый, славный"></textarea>
     <div id="preview" class="muted" style="font-size:14px;margin:10px 2px;min-height:20px;line-height:1.5"></div>
     <div class="row"><button class="pill light" id="fileBtn" style="flex:0 0 auto">Файл</button><button class="pill block" id="addBtn" disabled>Добавить</button></div>
     <input type="file" id="file" accept=".txt,.csv,.tsv,text/plain,text/csv" hidden>
@@ -660,7 +671,7 @@ function renderAdd(summary) {
         <div style="font-weight:700;line-height:1.6">${pending.map((c) => esc(full(c))).join(', ')}</div>
         <button class="pill small" id="copyBtn">Скопировать для перевода</button>
       </div>` : ''}
-    ${mine.length ? `<div class="h2">Добавлено с уроков · ${mine.length}</div><div class="card" style="padding:4px 18px">${mine.map((id) => {
+    ${mineAll.length ? `<div class="h2">Добавлено с уроков · ${mineAll.length}</div>${lessonTopicBar(mineAll)}<div class="card" style="padding:4px 18px">${mine.map((id) => {
       const w = BYID.get(id); const st = S.w[id];
       const badge = isMastered(st) ? 'выучено' : st.st === 3 ? 'повторяю' : st.intro ? 'учу' : 'в очереди';
       return `<div class="list-item"><div class="grow"><div class="es">${esc(full(w))}</div><div class="ru">${esc(w.ru)}</div></div><span class="badge">${badge}</span>${String(id).startsWith('c') ? `<button class="icon-btn" data-del="${esc(id)}" aria-label="Удалить ${esc(w.es)}">${ICON.close}</button>` : ''}</div>`;
@@ -720,6 +731,13 @@ function renderAdd(summary) {
     try { await navigator.clipboard.writeText(text); toast('Скопировано. Вставьте в чат с Claude'); }
     catch (e) { input.value = text; input.select(); toast('Скопируйте текст из поля'); }
   });
+  const abar = document.getElementById('abar');
+  if (abar) {
+    const on = abar.querySelector('.on'); if (on && on.dataset.atopic) abar.scrollLeft = on.offsetLeft - 20;
+    abar.querySelectorAll('[data-atopic]').forEach((b) => b.addEventListener('click', () => {
+      const y = window.scrollY; addTopic = b.dataset.atopic; renderAdd(); window.scrollTo(0, y);
+    }));
+  }
   $app.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', () => {
     if (b.dataset.armed) {
       const id = b.dataset.del;

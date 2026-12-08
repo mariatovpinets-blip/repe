@@ -1,6 +1,6 @@
 // repe: офлайн-кэш и пуш-уведомления. При изменении файлов увеличьте номер версии.
-const CACHE = 'repe-v7';
-const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'sync.js', 'data/words.js', 'manifest.webmanifest',
+const CACHE = 'repe-v8';
+const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'sync.js', 'data/words.js', 'data/lesson-topics.js', 'manifest.webmanifest',
   'fonts/Manrope.ttf', 'icons/apple-touch-icon.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {
