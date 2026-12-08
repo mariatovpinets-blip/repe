@@ -1,0 +1,761 @@
+'use strict';
+/* repe — испанские слова понемногу. Всё хранится локально на устройстве. */
+
+const STORE = 'repe-v1';
+const DAY = 86400000;
+const INTERVALS = [1, 3, 7, 14, 30, 60, 120]; // дни между повторениями
+const MASTER_LVL = 4; // интервал 30+ дней = «выучено»
+const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+
+let BASE = [];        // базовые слова из data/words.js
+let BYID = new Map(); // id -> слово (базовые и свои)
+let S = null;         // состояние
+let view = { tab: 'home' };
+let session = null;
+let sortUndo = [];
+let lastInteraction = Date.now();
+let goalReachedPending = false;
+
+/* ---------- утилиты ---------- */
+const $app = document.getElementById('app');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = (n) => String(n).padStart(2, '0');
+const dkey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const todayKey = () => dkey(new Date());
+const dayStart = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const plural = (n, one, few, many) => { const m10 = n % 10, m100 = n % 100; if (m10 === 1 && m100 !== 11) return one; if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return few; return many; };
+const words = (n) => `${n} ${plural(n, 'слово', 'слова', 'слов')}`;
+const mins = (n) => `${n} ${plural(n, 'минута', 'минуты', 'минут')}`;
+const full = (w) => (w.art ? w.art + ' ' : '') + w.es;
+const trHtml = (w) => esc(w.ru) + (w.lang === 'en' ? ' <span class="badge" style="vertical-align:middle">EN</span>' : '');
+const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[¡!¿?.]/g, '').trim();
+
+const ICON = {
+  flame: '<svg width="14" height="16" viewBox="0 0 14 16" aria-hidden="true"><path d="M7 1c1 3 5 5 5 9a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 0-3-1-5 1-8z" fill="currentColor"/></svg>',
+  check: '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.5l2.5 2.5L10 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  close: '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  speak: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/></svg>',
+  undo: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>',
+  sun: '<svg width="140" height="110" viewBox="0 0 140 110" aria-hidden="true"><path d="M10 80h120" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M30 80a40 40 0 0 1 80 0z" fill="currentColor"/><path d="M70 22V8M34 38L24 28M106 38l10-10" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M40 94h60M56 104h28" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>',
+};
+
+/* ---------- состояние ---------- */
+function freshState() {
+  return { v: 1, w: {}, custom: [], nextCustom: 1, days: {}, settings: { newPerDay: 10, goal: 15 } };
+}
+function load() {
+  try { S = JSON.parse(localStorage.getItem(STORE)) || freshState(); } catch (e) { S = freshState(); }
+  S.settings = Object.assign({ newPerDay: 10, goal: 15 }, S.settings || {});
+  S.w = S.w || {}; S.custom = S.custom || []; S.days = S.days || {};
+}
+let saveTimer = null;
+function save(now) {
+  clearTimeout(saveTimer);
+  const doSave = () => { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch (e) { toast('Не удалось сохранить прогресс'); } };
+  if (now) doSave(); else saveTimer = setTimeout(doSave, 400);
+}
+function today() {
+  const k = todayKey();
+  if (!S.days[k]) S.days[k] = { sec: 0, rev: 0, neu: 0, learned: [], extra: 0 };
+  return S.days[k];
+}
+function rebuildIndex() {
+  BYID = new Map();
+  for (const w of BASE) BYID.set(w.id, w);
+  for (const w of S.custom) BYID.set(w.id, w);
+}
+
+/* ---------- классификация слов ---------- */
+function stateOf(id) { return S.w[id]; }
+const usable = (id) => { const w = BYID.get(id); return !!(w && !w.pending && w.ru); };
+function isMastered(st) { return st && st.s === 'learn' && st.st === 3 && st.lvl >= MASTER_LVL; }
+function counts() {
+  let known = 0, learning = 0, mastered = 0;
+  for (const id in S.w) {
+    if (!usable(id)) continue;
+    const st = S.w[id];
+    if (st.s === 'known') known++;
+    else if (isMastered(st)) mastered++;
+    else learning++;
+  }
+  const unsorted = BASE.filter((w) => !S.w[w.id]).length;
+  return { known, learning, mastered, unsorted };
+}
+function dueReviews() {
+  const now = Date.now();
+  const out = [];
+  for (const id in S.w) { const st = S.w[id]; if (usable(id) && st.s === 'learn' && st.st === 3 && st.due <= now) out.push(id); }
+  return out.sort((a, b) => S.w[a].due - S.w[b].due);
+}
+function newAvailable() {
+  const d = today();
+  const k = todayKey();
+  const ids = Object.keys(S.w).filter((id) => usable(id) && S.w[id].s === 'learn' && S.w[id].st < 3);
+  const started = ids.filter((id) => S.w[id].intro);
+  const fresh = ids.filter((id) => !S.w[id].intro)
+    .sort((a, b) => (S.w[b].tutor ? 1 : 0) - (S.w[a].tutor ? 1 : 0) || (S.w[a].order || 0) - (S.w[b].order || 0));
+  const introducedToday = Object.keys(S.w).filter((id) => S.w[id].intro === k).length;
+  const allowance = Math.max(0, S.settings.newPerDay + (d.extra || 0) - introducedToday);
+  return { started, fresh: fresh.slice(0, allowance), freshTotal: fresh.length };
+}
+function markLearn(id, tutor) {
+  const prev = S.w[id];
+  if (prev && prev.s === 'learn') { if (tutor) prev.tutor = true; return; }
+  S.w[id] = { s: 'learn', st: 0, lvl: -1, due: 0, order: Date.now(), tutor: !!tutor };
+}
+
+/* ---------- серия и календарь ---------- */
+function goalSec() { return S.settings.goal * 60; }
+function dayDone(k) { const d = S.days[k]; return !!(d && d.sec >= goalSec()); }
+function weekId(date) { const d = new Date(date); const wd = (d.getDay() + 6) % 7; d.setDate(d.getDate() - wd); return dkey(d); }
+function streakInfo() {
+  const keys = Object.keys(S.days).filter((k) => S.days[k].sec > 0).sort();
+  const free = new Set();
+  if (!keys.length) return { count: 0, free };
+  const first = keys[0];
+  let count = 0;
+  const d = new Date(); d.setHours(12, 0, 0, 0);
+  if (dayDone(dkey(d))) count++;
+  d.setDate(d.getDate() - 1);
+  const usedWeeks = new Set();
+  while (dkey(d) >= first) {
+    const k = dkey(d);
+    if (dayDone(k)) count++;
+    else {
+      const wk = weekId(d);
+      if (usedWeeks.has(wk)) break;
+      usedWeeks.add(wk); free.add(k);
+    }
+    d.setDate(d.getDate() - 1);
+  }
+  return { count, free };
+}
+
+/* ---------- озвучка ---------- */
+let esVoice = null;
+function pickVoice() {
+  if (!('speechSynthesis' in window)) return;
+  const vs = speechSynthesis.getVoices();
+  esVoice = vs.find((v) => v.lang === 'es-ES' && /m[oó]nica|jorge|paulina|marisol|google/i.test(v.name))
+    || vs.find((v) => v.lang === 'es-ES') || vs.find((v) => /^es[-_]ES/i.test(v.lang)) || vs.find((v) => /^es/i.test(v.lang)) || null;
+}
+if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+function speak(text) {
+  if (!('speechSynthesis' in window)) { toast('Озвучка недоступна на этом устройстве'); return; }
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'es-ES'; u.rate = 0.9;
+  if (esVoice) u.voice = esVoice;
+  speechSynthesis.speak(u);
+}
+
+/* ---------- общий интерфейс ---------- */
+function toast(msg) {
+  let t = document.querySelector('.toast');
+  if (!t) { t = document.createElement('div'); t.className = 'toast'; document.body.appendChild(t); }
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2200);
+}
+function setFullscreen(on) { document.body.classList.toggle('fullscreen', !!on); }
+function go(tab) {
+  view = { tab };
+  session = null;
+  setFullscreen(false);
+  document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  render();
+  window.scrollTo(0, 0);
+}
+function render() {
+  const r = { home: renderHome, sort: renderSort, add: renderAdd, stats: renderStats, session: renderSession, done: renderDone, finished: renderFinished }[view.tab];
+  r();
+}
+document.getElementById('tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) go(b.dataset.tab); });
+
+/* ---------- Сегодня ---------- */
+function greeting() { const h = new Date().getHours(); return h < 6 ? 'buenas noches' : h < 13 ? 'buenos días' : h < 21 ? 'buenas tardes' : 'buenas noches'; }
+function goalBlock() {
+  const d = today();
+  const m = Math.floor(d.sec / 60);
+  const pct = Math.min(100, Math.round((d.sec / goalSec()) * 100));
+  const label = d.sec >= goalSec() ? `Готово: ${mins(m)}` : `${m} из ${S.settings.goal} минут`;
+  return `<div class="card stack" style="margin-top:14px;padding:16px 18px">
+    <div class="row between" style="font-size:14px"><b>Цель дня</b><span class="muted">${label}</span></div>
+    <div class="bar"><div style="width:${pct}%"></div></div></div>`;
+}
+function weekStrip() {
+  const { free } = streakInfo();
+  const now = new Date(); now.setHours(12, 0, 0, 0);
+  const wd = (now.getDay() + 6) % 7;
+  const start = new Date(now); start.setDate(now.getDate() - wd);
+  let html = '';
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(start); d.setDate(start.getDate() + i);
+    const k = dkey(d);
+    const isToday = i === wd;
+    const done = dayDone(k);
+    let mark = '<span class="mark"></span>';
+    if (done) mark = `<span class="mark">${ICON.check}</span>`;
+    else if (free.has(k)) mark = '<span class="mark faint" style="font-size:10px">выходной</span>';
+    else if (isToday) mark = '<span class="mark"><span class="dot"></span></span>';
+    html += `<div class="day ${done ? 'done' : ''} ${isToday ? 'today' : ''}"><span>${WEEKDAYS[i]}</span>${mark}</div>`;
+  }
+  return `<div class="week">${html}</div>`;
+}
+function renderHome() {
+  const c = counts();
+  const due = dueReviews().length;
+  const na = newAvailable();
+  const newCount = na.started.length + na.fresh.length;
+  const { count } = streakInfo();
+  let newCard;
+  if (newCount > 0) {
+    newCard = `<div class="big-card dark"><div class="label">Новые слова</div><div class="title">${newCount} на сегодня</div><div class="sub">${na.fresh.some((id) => S.w[id].tutor) ? 'слова с урока — первыми' : '&nbsp;'}</div><div class="spacer"></div><button class="pill small" data-act="start-new">Начать</button></div>`;
+  } else if (na.freshTotal > 0) {
+    newCard = `<div class="big-card dark"><div class="label">Новые слова</div><div class="title">На сегодня всё</div><div class="sub" style="color:#A8A8A4">норма ${S.settings.newPerDay} в день</div><div class="spacer"></div><button class="pill small" data-act="more-new">Ещё 5</button></div>`;
+  } else {
+    newCard = `<div class="big-card dark"><div class="label">Новые слова</div><div class="title">Нечего учить</div><div class="sub" style="color:#A8A8A4">разберите слова или добавьте свои</div><div class="spacer"></div><button class="pill small" data-act="tab" data-tab="sort">Разобрать</button></div>`;
+  }
+  const revCard = `<div class="big-card"><div class="label">Повторение</div><div class="title">${due ? words(due) + ' ждут' : 'Всё повторено'}</div><div class="sub">${due ? '' : 'новые повторения появятся позже'}</div><div class="spacer"></div><button class="pill small light" data-act="start-rev" ${due ? '' : 'disabled'}>Начать</button></div>`;
+  $app.innerHTML = `<div class="fade-in">
+    <div class="row between">
+      <div class="row streak" title="Дней подряд с выполненной целью">${ICON.flame}<span>${count}</span></div>
+      <h1 class="h1" style="font-size:22px">${greeting()}</h1>
+      <div style="width:56px"></div>
+    </div>
+    ${weekStrip()}
+    <div class="grid2" style="margin-top:16px">${revCard}${newCard}</div>
+    ${goalBlock()}
+    <div class="h2">Мои слова</div>
+    <div class="grid3">
+      <div class="stat"><b>${c.known}</b><span>знаю</span></div>
+      <div class="stat"><b>${c.learning}</b><span>учу</span></div>
+      <div class="stat"><b>${c.mastered}</b><span>выучено</span></div>
+    </div>
+    ${c.unsorted ? `<button class="card row between" data-act="tab" data-tab="sort" style="width:100%;border:0;margin-top:10px;text-align:left"><span><b>Разобрать базу</b><br><span class="muted" style="font-size:14px">осталось ${words(c.unsorted)} из ${BASE.length}</span></span><span aria-hidden="true">→</span></button>` : ''}
+  </div>`;
+  $app.querySelector('[data-act="start-rev"]')?.addEventListener('click', () => startSession('rev'));
+  $app.querySelector('[data-act="start-new"]')?.addEventListener('click', () => startSession('new'));
+  $app.querySelector('[data-act="more-new"]')?.addEventListener('click', () => { today().extra = (today().extra || 0) + 5; save(); startSession('new'); });
+  $app.querySelectorAll('[data-act="tab"]').forEach((b) => b.addEventListener('click', () => go(b.dataset.tab)));
+}
+
+/* ---------- Сортировка (свайпы) ---------- */
+function unsortedList() { return BASE.filter((w) => !S.w[w.id]); }
+function cardFace(w, opts = {}) {
+  const long = w.es.length > 11 ? 'long' : '';
+  const back = opts.revealed ? `<div class="tr">${trHtml(w)}</div>${w.ex ? `<div class="ex"><i>${esc(w.ex)}</i><br>${esc(w.exRu)}</div>` : ''}` : `<div class="hint">${opts.hint || 'нажмите, чтобы увидеть перевод'}</div>`;
+  return `<div class="art">${esc(w.art)}</div><div class="word ${long}">${esc(w.es)}</div>${back}`;
+}
+function renderSort() {
+  const list = unsortedList();
+  const c = counts();
+  const sorted = BASE.length - list.length;
+  const pct = BASE.length ? Math.round((sorted / BASE.length) * 100) : 0;
+  if (!list.length) {
+    $app.innerHTML = `<div class="done-wrap fade-in"><div>${ICON.sun}</div><div class="done-title">Вся база <b>разобрана!</b></div><div class="muted">Знаю: ${c.known}. Учу: ${c.learning + c.mastered}.</div><button class="pill" data-act="home">На главную</button></div>`;
+    $app.querySelector('[data-act="home"]').onclick = () => go('home');
+    return;
+  }
+  const w = list[0], next = list[1];
+  $app.innerHTML = `<div class="fade-in">
+    <div class="row between">
+      <button class="icon-btn" data-act="undo" aria-label="Отменить" ${sortUndo.length ? '' : 'disabled style="opacity:.35"'}>${ICON.undo}</button>
+      <div class="muted" style="font-size:14px">Сортировка · ${sorted} из ${BASE.length}</div>
+      <button class="icon-btn" data-act="speak" aria-label="Послушать">${ICON.speak}</button>
+    </div>
+    <div class="bar thin" style="margin-top:14px"><div style="width:${pct}%"></div></div>
+    <div class="stage">
+      ${next ? `<div class="wcard behind" aria-hidden="true">${cardFace(next)}</div>` : ''}
+      <div class="wcard" id="top" role="button" tabindex="0" aria-label="${esc(full(w))}">
+        <span class="tag l">ЗНАЮ</span><span class="tag r">УЧИТЬ</span>${cardFace(w)}
+      </div>
+    </div>
+    <div class="center muted" style="font-size:13px;margin-bottom:14px">свайп влево — знаю, вправо — учить</div>
+    <div class="row"><button class="pill light block" data-act="known">Знаю</button><button class="pill block" data-act="learn">Учить</button></div>
+    ${c.learning ? `<button class="link" data-act="study" style="display:block;margin:10px auto 0">Учу ${words(c.learning)} → к занятию</button>` : ''}
+  </div>`;
+  const top = document.getElementById('top');
+  let revealed = false;
+  const decide = (dir) => {
+    top.style.transform = `translateX(${dir * 600}px) rotate(${dir * 20}deg)`;
+    top.style.opacity = '0';
+    setTimeout(() => {
+      if (dir < 0) S.w[w.id] = { s: 'known' }; else markLearn(w.id, false);
+      sortUndo.push(w.id); if (sortUndo.length > 50) sortUndo.shift();
+      save(); renderSort();
+    }, 180);
+  };
+  $app.querySelector('[data-act="known"]').onclick = () => decide(-1);
+  $app.querySelector('[data-act="learn"]').onclick = () => decide(1);
+  $app.querySelector('[data-act="speak"]').onclick = () => speak(full(w));
+  $app.querySelector('[data-act="study"]')?.addEventListener('click', () => startSession('new'));
+  $app.querySelector('[data-act="undo"]').onclick = () => { const id = sortUndo.pop(); if (id) { delete S.w[id]; save(); renderSort(); } };
+  const flip = () => { revealed = !revealed; top.innerHTML = `<span class="tag l">ЗНАЮ</span><span class="tag r">УЧИТЬ</span>${cardFace(w, { revealed })}`; };
+  top.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } if (e.key === 'ArrowLeft') decide(-1); if (e.key === 'ArrowRight') decide(1); });
+  // свайп
+  let x0 = 0, y0 = 0, dx = 0, dragging = false;
+  top.addEventListener('pointerdown', (e) => { dragging = true; x0 = e.clientX; y0 = e.clientY; dx = 0; top.setPointerCapture(e.pointerId); top.classList.add('dragging'); });
+  top.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    dx = e.clientX - x0;
+    top.style.transform = `translateX(${dx}px) rotate(${dx / 22}deg)`;
+    top.querySelector('.tag.l').style.opacity = Math.min(1, Math.max(0, -dx / 90));
+    top.querySelector('.tag.r').style.opacity = Math.min(1, Math.max(0, dx / 90));
+  });
+  const end = (e) => {
+    if (!dragging) return; dragging = false; top.classList.remove('dragging');
+    const dy = Math.abs((e.clientY || y0) - y0);
+    if (Math.abs(dx) > 100) decide(dx < 0 ? -1 : 1);
+    else {
+      top.style.transform = ''; top.querySelectorAll('.tag').forEach((t) => (t.style.opacity = 0));
+      if (Math.abs(dx) < 8 && dy < 8 && e.type === 'pointerup') flip();
+    }
+  };
+  top.addEventListener('pointerup', end);
+  top.addEventListener('pointercancel', end);
+}
+
+/* ---------- Занятие ---------- */
+function startSession(first) {
+  const due = dueReviews();
+  const na = newAvailable();
+  const reviews = due.map((id) => ({ id, kind: 'review' }));
+  const news = [];
+  for (const id of [...na.started, ...na.fresh]) news.push({ id, kind: 'learn' });
+  let queue = first === 'rev' ? [...reviews, ...news] : [...news, ...reviews];
+  if (!queue.length) { toast('Сейчас нечего повторять'); return; }
+  session = { queue, cur: null, done: 0 };
+  view = { tab: 'session' };
+  setFullscreen(true);
+  nextCard();
+}
+function insertLater(item, gap) {
+  const pos = Math.min(session.queue.length, gap);
+  session.queue.splice(pos, 0, item);
+}
+function nextCard() {
+  if (goalReachedPending) { goalReachedPending = false; view = { tab: 'done' }; render(); return; }
+  const item = session.queue.shift();
+  if (!item) { view = { tab: 'finished' }; render(); return; }
+  const w = BYID.get(item.id);
+  const st = S.w[item.id];
+  if (!w || !st) return nextCard();
+  let mode;
+  if (item.kind === 'review') mode = Math.random() < 0.5 ? 'es2ru' : 'ru2es';
+  else if (item.kind === 'again') mode = 'es2ru';
+  else mode = ['quiz', 'es2ru', 'ru2es'][Math.min(st.st, 2)];
+  if (item.kind === 'learn' && !st.intro) { st.intro = todayKey(); save(); }
+  session.cur = { item, w, mode, revealed: false, answered: false };
+  render();
+}
+function distractors(w) {
+  // для слов с английским переводом варианты — испанские слова; для остальных — русские переводы
+  const pool = [];
+  const isNoun = !!w.art;
+  const byEs = w.lang === 'en';
+  const all = shuffle([...BYID.values()]);
+  for (const o of all) {
+    if (o.id === w.id || !o.ru || o.pending) continue;
+    if (!byEs && (o.lang === 'en' || o.ru === w.ru)) continue;
+    if (byEs && norm(o.es) === norm(w.es)) continue;
+    if (!!o.art !== isNoun) continue;
+    const key = byEs ? norm(o.es) : o.ru;
+    if (pool.some((p) => (byEs ? norm(p.es) : p.ru) === key)) continue;
+    pool.push(o); if (pool.length === 3) break;
+  }
+  return pool;
+}
+function renderSession() {
+  const s = session; if (!s || !s.cur) return;
+  const { w, mode } = s.cur;
+  const left = s.queue.length + 1;
+  const d = today();
+  const pct = Math.min(100, Math.round((d.sec / goalSec()) * 100));
+  const head = `<div class="row between">
+      <button class="icon-btn" data-act="close" aria-label="Закрыть">${ICON.close}</button>
+      <div class="muted" style="font-size:14px">${mode === 'quiz' ? 'Новое слово' : s.cur.item.kind === 'review' ? 'Повторение' : 'Закрепляем'} · осталось ${left}</div>
+      <button class="icon-btn" data-act="speak" aria-label="Послушать">${ICON.speak}</button>
+    </div>
+    <div class="bar thin" style="margin-top:14px" title="Цель дня"><div style="width:${pct}%"></div></div>`;
+  let body = '';
+  if (mode === 'quiz') {
+    if (!s.cur.opts) s.cur.opts = shuffle([w, ...distractors(w)]);
+    const byEs = w.lang === 'en';
+    const face = byEs
+      ? `<div class="art">как сказать по-испански?</div><div class="word long" style="font-size:30px;letter-spacing:-0.4px">${trHtml(w)}</div><div class="hint">выберите испанское слово</div>`
+      : cardFace(w, { hint: 'выберите перевод' });
+    body = `<div class="wcard" style="position:relative;height:auto;min-height:220px;margin:18px 0">${face}</div>
+      <div class="options">${s.cur.opts.map((o, i) => `<button class="opt" data-opt="${i}">${byEs ? esc(full(o)) : esc(o.ru)}</button>`).join('')}</div>`;
+  } else {
+    const showEs = mode === 'es2ru';
+    const front = showEs
+      ? `<div class="art">${esc(w.art)}</div><div class="word ${w.es.length > 11 ? 'long' : ''}">${esc(w.es)}</div>`
+      : `<div class="art">как сказать по-испански?</div><div class="word long" style="font-size:30px;letter-spacing:-0.4px">${trHtml(w)}</div>`;
+    const back = s.cur.revealed
+      ? (showEs ? `<div class="tr">${trHtml(w)}</div>` : `<div class="tr" style="font-size:30px;font-weight:800">${esc(full(w))}</div>`) + (w.ex ? `<div class="ex"><i>${esc(w.ex)}</i><br>${esc(w.exRu)}</div>` : '')
+      : '<div class="hint">вспомните и нажмите «Показать»</div>';
+    body = `<div class="stage"><div class="wcard" id="fc" role="button" tabindex="0">${front}${back}</div></div>
+      ${s.cur.revealed
+        ? '<div class="row"><button class="pill light block" data-act="forgot">Не помню</button><button class="pill block" data-act="remember">Помню</button></div>'
+        : '<button class="pill block" data-act="reveal">Показать</button>'}`;
+  }
+  $app.innerHTML = `<div class="fade-in">${head}${body}</div>`;
+  $app.querySelector('[data-act="close"]').onclick = () => go('home');
+  $app.querySelector('[data-act="speak"]').onclick = () => speak(full(w));
+  if (mode === 'quiz') {
+    $app.querySelectorAll('[data-opt]').forEach((b) => b.addEventListener('click', () => answerQuiz(+b.dataset.opt)));
+  } else {
+    const reveal = () => { if (!s.cur.revealed) { s.cur.revealed = true; if (mode === 'ru2es') speak(full(w)); renderSession(); } };
+    $app.querySelector('[data-act="reveal"]')?.addEventListener('click', reveal);
+    document.getElementById('fc').addEventListener('click', reveal);
+    $app.querySelector('[data-act="remember"]')?.addEventListener('click', () => answerCard(true));
+    $app.querySelector('[data-act="forgot"]')?.addEventListener('click', () => answerCard(false));
+  }
+}
+function answerQuiz(i) {
+  const s = session; if (s.cur.answered) return; s.cur.answered = true;
+  const { w, opts, item } = s.cur;
+  const ok = opts[i].id === w.id;
+  $app.querySelectorAll('[data-opt]').forEach((b) => {
+    const o = opts[+b.dataset.opt];
+    if (o.id === w.id) b.classList.add('right'); else if (+b.dataset.opt === i) b.classList.add('wrong');
+    b.disabled = true;
+  });
+  speak(full(w));
+  const st = S.w[w.id];
+  if (ok) { st.st = 1; insertLater({ id: w.id, kind: 'learn' }, 3); }
+  else insertLater({ id: w.id, kind: 'learn' }, 3);
+  save();
+  setTimeout(nextCard, ok ? 900 : 1700);
+}
+function answerCard(ok) {
+  const s = session; if (s.cur.answered) return; s.cur.answered = true;
+  const { w, item } = s.cur;
+  const st = S.w[w.id];
+  const d = today();
+  if (item.kind === 'review') {
+    d.rev++;
+    if (ok) { st.lvl = Math.min((st.lvl ?? 0) + 1, INTERVALS.length - 1); }
+    else { st.lvl = 0; st.lapses = (st.lapses || 0) + 1; insertLater({ id: w.id, kind: 'again' }, 4); }
+    st.due = dayStart(Date.now()) + INTERVALS[Math.max(0, st.lvl)] * DAY;
+  } else if (item.kind === 'learn') {
+    if (ok) {
+      if (st.st === 1) { st.st = 2; insertLater({ id: w.id, kind: 'learn' }, 3); }
+      else { st.st = 3; st.lvl = 0; st.due = dayStart(Date.now()) + DAY; d.neu++; d.learned.push(w.id); }
+    } else insertLater({ id: w.id, kind: 'learn' }, 3);
+  }
+  // 'again' — просто ещё раз посмотреть, без изменения интервала
+  save();
+  nextCard();
+}
+function wordsOfDay() {
+  const d = today();
+  const ids = [...new Set(d.learned)].slice(-3);
+  return ids.map((id) => BYID.get(id)).filter(Boolean);
+}
+function renderDone() {
+  setFullscreen(true);
+  const d = today();
+  const wod = wordsOfDay();
+  $app.innerHTML = `<div class="done-wrap fade-in">
+    <div>${ICON.sun}</div>
+    <div class="done-title">Цель на сегодня<br><b>выполнена!</b></div>
+    <div class="row" style="flex-wrap:wrap;justify-content:center">
+      <span class="chip">${mins(Math.floor(d.sec / 60))}</span><span class="chip">${d.rev} повторено</span><span class="chip">${d.neu} ${plural(d.neu, 'новое', 'новых', 'новых')}</span>
+    </div>
+    ${wod.length ? `<div class="muted" style="font-size:15px">Слова дня</div><div class="row" style="justify-content:center">${wod.map((w, i) => `<div class="wod ${i === 1 ? 'dark' : ''}"><b>${esc(full(w))}</b><span>${esc(w.ru)}</span></div>`).join('')}</div>` : ''}
+    <div class="stack" style="width:100%;max-width:340px">
+      ${session && session.queue.length ? '<button class="pill light block" data-act="continue">Продолжить</button>' : ''}
+      <button class="pill block" data-act="home">Готово</button>
+    </div>
+  </div>`;
+  $app.querySelector('[data-act="home"]').onclick = () => go('home');
+  $app.querySelector('[data-act="continue"]')?.addEventListener('click', () => { view = { tab: 'session' }; nextCard(); });
+}
+function renderFinished() {
+  setFullscreen(true);
+  const d = today();
+  const left = Math.max(0, S.settings.goal - Math.floor(d.sec / 60));
+  const na = newAvailable();
+  const c = counts();
+  const reached = d.sec >= goalSec();
+  $app.innerHTML = `<div class="done-wrap fade-in">
+    <div>${ICON.sun}</div>
+    <div class="done-title">${reached ? 'Отличное занятие!' : 'Карточки на сейчас<br><b>закончились</b>'}</div>
+    <div class="muted" style="max-width:320px;line-height:1.5">${reached ? 'Цель дня уже выполнена.' : `До цели дня осталось ${mins(left)}. Можно взять ещё новых слов или разобрать базу.`}</div>
+    <div class="stack" style="width:100%;max-width:340px">
+      ${na.freshTotal ? '<button class="pill block" data-act="more">Ещё 5 новых слов</button>' : ''}
+      ${c.unsorted ? '<button class="pill light block" data-act="sort">Разобрать базу</button>' : ''}
+      <button class="pill light block" data-act="home">На главную</button>
+    </div>
+  </div>`;
+  $app.querySelector('[data-act="home"]').onclick = () => go('home');
+  $app.querySelector('[data-act="sort"]')?.addEventListener('click', () => go('sort'));
+  $app.querySelector('[data-act="more"]')?.addEventListener('click', () => { today().extra = (today().extra || 0) + 5; save(); startSession('new'); });
+}
+
+/* ---------- Добавить слова ---------- */
+const SEPS = [' — ', ' – ', ' - ', '—', '–', '\t', ' = ', '=', ' : ', ':', ' -', ';', ','];
+const HEADERS = ['spanish', 'español', 'espanol', 'palabra', 'word', 'es', 'spanish word'];
+function parseLines(text) {
+  const out = [];
+  for (let raw of text.split(/\r?\n/)) {
+    const line = raw.trim().replace(/^(\d+[.)]\s*|[-•*]\s+)/, '');
+    if (!line) continue;
+    let es = null, ru = null;
+    for (const sep of SEPS) { const i = line.indexOf(sep); if (i > 0) { es = line.slice(0, i).trim(); ru = line.slice(i + sep.length).trim(); break; } }
+    if (es) es = es.replace(/^["']|["']$/g, '');
+    if (ru) ru = ru.replace(/^["']|["']$/g, '');
+    if (es && HEADERS.includes(es.toLowerCase())) continue;
+    let ex = '', exRu = '';
+    if (ru && ru.includes('|')) { const parts = ru.split('|').map((t) => t.trim()); ru = parts[0]; ex = parts[1] || ''; exRu = parts[2] || ''; }
+    if (!es || !ru) { out.push({ bad: true, raw: line }); continue; }
+    let art = '';
+    const m = es.match(/^(el|la|los|las|un|una)\s+(.+)$/i);
+    if (m) { const a = m[1].toLowerCase(); art = a === 'un' ? 'el' : a === 'una' ? 'la' : a; es = m[2].trim(); }
+    const lang = /[а-яё]/i.test(ru) ? 'ru' : 'en';
+    out.push({ es, art, ru, lang, ex, exRu });
+  }
+  return out;
+}
+function findBase(es, art) {
+  const k = es.toLowerCase();
+  const exact = BASE.find((w) => w.es.toLowerCase() === k && (!art || !w.art || w.art === art));
+  if (exact) return exact;
+  const n = norm(es); // без учёта ударений: репетитор мог написать «telefono»
+  return BASE.find((w) => norm(w.es) === n && (!art || !w.art || w.art === art));
+}
+function classify(items) {
+  const res = { fresh: [], inBase: [], known: [], already: [], fill: [], bad: [] };
+  const seen = new Set();
+  for (const x of items) {
+    if (x.bad) { res.bad.push(x); continue; }
+    const key = norm(x.es);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const b = findBase(x.es, x.art);
+    if (b) { const st = S.w[b.id]; (st && st.s === 'known' ? res.known : res.inBase).push({ ...x, base: b }); continue; }
+    const ex = S.custom.find((c) => norm(c.es) === key);
+    if (ex) { if (ex.pending && x.lang === 'ru') res.fill.push({ ...x, target: ex }); else res.already.push(x); continue; }
+    res.fresh.push(x);
+  }
+  return res;
+}
+function renderAdd(summary) {
+  const mine = Object.keys(S.w).filter((id) => S.w[id].tutor && BYID.has(id) && !BYID.get(id).pending).sort((a, b) => (S.w[b].order || 0) - (S.w[a].order || 0));
+  const pending = S.custom.filter((c) => c.pending);
+  $app.innerHTML = `<div class="fade-in">
+    <h1 class="h1">Слова с урока</h1>
+    <p class="muted" style="line-height:1.5;margin:8px 0 14px">Вставьте список целиком, по слову на строку: <b>palabra — перевод</b>. Можно с английским переводом от репетитора: слова из базы сразу получат русский перевод, а остальные попадут в «Ждут перевода». Можно и загрузить файл .txt или .csv.</p>
+    <textarea id="input" placeholder="madrugar — to get up earlyplaceholder="madrugar — to get up early&#10;la sobremesa — after-meal chat&#10;majo — nice, lovely"#10;la sobremesa — беседа после едыplaceholder="madrugar — to get up early&#10;la sobremesa — after-meal chat&#10;majo — nice, lovely"#10;majo — милый, славный"></textarea>
+    <div id="preview" class="muted" style="font-size:14px;margin:10px 2px;min-height:20px;line-height:1.5"></div>
+    <div class="row"><button class="pill light" id="fileBtn" style="flex:0 0 auto">Файл</button><button class="pill block" id="addBtn" disabled>Добавить</button></div>
+    <input type="file" id="file" accept=".txt,.csv,.tsv,text/plain,text/csv" hidden>
+    ${summary ? `<div class="card" style="margin-top:14px;line-height:1.6">${summary}</div>` : ''}
+    ${pending.length ? `<div class="h2">Ждут перевода · ${pending.length}</div>
+      <div class="card stack">
+        <div class="muted" style="font-size:14px;line-height:1.5">Этих слов нет в базе. Нажмите «Скопировать» и вставьте в чат с Claude: он пришлёт русский перевод с артиклем и примером. Ответ вставьте сюда, в поле выше, и слова начнут учиться.</div>
+        <div style="font-weight:700;line-height:1.6">${pending.map((c) => esc(full(c))).join(', ')}</div>
+        <button class="pill small" id="copyBtn">Скопировать для перевода</button>
+      </div>` : ''}
+    ${mine.length ? `<div class="h2">Добавлено с уроков · ${mine.length}</div><div class="card" style="padding:4px 18px">${mine.map((id) => {
+      const w = BYID.get(id); const st = S.w[id];
+      const badge = isMastered(st) ? 'выучено' : st.st === 3 ? 'повторяю' : st.intro ? 'учу' : 'в очереди';
+      return `<div class="list-item"><div class="grow"><div class="es">${esc(full(w))}</div><div class="ru">${esc(w.ru)}</div></div><span class="badge">${badge}</span>${String(id).startsWith('c') ? `<button class="icon-btn" data-del="${esc(id)}" aria-label="Удалить ${esc(w.es)}">${ICON.close}</button>` : ''}</div>`;
+    }).join('')}</div>` : ''}
+  </div>`;
+  const input = document.getElementById('input');
+  const prev = document.getElementById('preview');
+  const btn = document.getElementById('addBtn');
+  const upd = () => {
+    const r = classify(parseLines(input.value));
+    const total = r.fresh.length + r.inBase.length + r.fill.length;
+    btn.disabled = !total;
+    btn.textContent = total ? `Добавить ${words(total)}` : 'Добавить';
+    const parts = [];
+    const needTr = r.fresh.filter((x) => x.lang !== 'ru').length;
+    if (r.fresh.length) parts.push(`новых: ${r.fresh.length}${needTr ? ` (без русского перевода: ${needTr})` : ''}`);
+    if (r.fill.length) parts.push(`получат перевод: ${r.fill.length}`);
+    if (r.inBase.length) parts.push(`уже в базе: ${r.inBase.length} (поставлю в «учу»)`);
+    if (r.known.length) parts.push(`вы их уже знаете: ${r.known.length}`);
+    if (r.already.length) parts.push(`уже добавлены раньше: ${r.already.length}`);
+    if (r.bad.length) parts.push(`не понял строк: ${r.bad.length} (нужно «слово — перевод»)`);
+    prev.innerHTML = parts.join(' · ');
+  };
+  input.addEventListener('input', upd);
+  document.getElementById('fileBtn').onclick = () => document.getElementById('file').click();
+  document.getElementById('file').onchange = (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const rd = new FileReader();
+    rd.onload = () => { input.value = String(rd.result); upd(); };
+    rd.readAsText(f);
+  };
+  btn.onclick = () => {
+    const r = classify(parseLines(input.value));
+    for (const x of r.inBase) markLearn(x.base.id, true);
+    for (const x of r.fill) { Object.assign(x.target, { ru: x.ru, art: x.art || x.target.art, ex: x.ex || '', exRu: x.exRu || '', pending: false }); markLearn(x.target.id, true); }
+    let pend = 0;
+    for (const x of r.fresh) {
+      const id = 'c' + S.nextCustom++;
+      const isRu = x.lang === 'ru';
+      const w = { id, es: x.es, art: x.art, ru: isRu ? x.ru : '', en: isRu ? '' : x.ru, ex: x.ex || '', exRu: x.exRu || '', added: todayKey(), pending: !isRu };
+      if (!isRu) pend++;
+      S.custom.push(w); BYID.set(id, w); markLearn(id, true);
+    }
+    save(true);
+    const lines = [];
+    if (r.fresh.length - pend) lines.push(`Добавлено новых слов: <b>${r.fresh.length - pend}</b>`);
+    if (r.fill.length) lines.push(`Получили русский перевод: <b>${r.fill.length}</b>`);
+    if (r.inBase.length) lines.push(`Уже были в базе, поставлены в «учу»: <b>${r.inBase.length}</b> (${r.inBase.map((x) => esc(x.base.es)).join(', ')})`);
+    if (pend) lines.push(`Ждут русского перевода: <b>${pend}</b> (см. ниже)`);
+    if (r.known.length) lines.push(`Вы их уже знаете, пропущены: ${r.known.map((x) => esc(x.base.es)).join(', ')}`);
+    if (r.already.length) lines.push(`Уже добавлены раньше: ${r.already.map((x) => esc(x.es)).join(', ')}`);
+    renderAdd(lines.join('<br>'));
+  };
+  document.getElementById('copyBtn')?.addEventListener('click', async () => {
+    const text = 'Переведи для repe на русский (испанский Испании). Формат строки: palabra — перевод | пример по-испански | перевод примера. Для существительных добавь артикль.\n' +
+      pending.map((c) => `${full(c)} — ${c.en}`).join('\n');
+    try { await navigator.clipboard.writeText(text); toast('Скопировано. Вставьте в чат с Claude'); }
+    catch (e) { input.value = text; input.select(); toast('Скопируйте текст из поля'); }
+  });
+  $app.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', () => {
+    if (b.dataset.armed) {
+      const id = b.dataset.del;
+      S.custom = S.custom.filter((c) => c.id !== id); delete S.w[id]; BYID.delete(id); save(); renderAdd();
+    } else { b.dataset.armed = '1'; b.style.background = '#111'; b.style.color = '#fff'; b.setAttribute('aria-label', 'Нажмите ещё раз, чтобы удалить'); toast('Нажмите ещё раз, чтобы удалить'); }
+  }));
+}
+
+/* ---------- Прогресс ---------- */
+function renderStats() {
+  const c = counts();
+  const { count, free } = streakInfo();
+  // неделя
+  const now = new Date(); now.setHours(12, 0, 0, 0);
+  const wd = (now.getDay() + 6) % 7;
+  const monday = new Date(now); monday.setDate(now.getDate() - wd);
+  let wkSec = 0, wkNew = 0, wkRev = 0;
+  for (let i = 0; i <= wd; i++) { const d = new Date(monday); d.setDate(monday.getDate() + i); const x = S.days[dkey(d)]; if (x) { wkSec += x.sec; wkNew += x.neu; wkRev += x.rev; } }
+  // календарь: 5 недель
+  const start = new Date(monday); start.setDate(monday.getDate() - 28);
+  let cal = WEEKDAYS.map((x) => `<div class="hd">${x}</div>`).join('');
+  for (let i = 0; i < 35; i++) {
+    const d = new Date(start); d.setDate(start.getDate() + i);
+    const k = dkey(d); const x = S.days[k];
+    let cls = '';
+    if (d > now) cls = 'future';
+    else if (dayDone(k)) cls = 'full';
+    else if (free.has(k)) cls = 'free';
+    else if (x && x.sec > 0) cls = 'part';
+    cal += `<div class="c ${cls}">${d.getDate()}</div>`;
+  }
+  $app.innerHTML = `<div class="fade-in">
+    <h1 class="h1">Прогресс</h1>
+    <div class="grid3" style="margin-top:16px">
+      <div class="stat"><b>${count}</b><span>${plural(count, 'день', 'дня', 'дней')} подряд</span></div>
+      <div class="stat"><b>${Math.round(wkSec / 60)}</b><span>мин за неделю</span></div>
+      <div class="stat"><b>${wkNew}</b><span>новых за неделю</span></div>
+    </div>
+    <div class="grid3" style="margin-top:10px">
+      <div class="stat"><b>${c.known}</b><span>знаю</span></div>
+      <div class="stat"><b>${c.learning}</b><span>учу</span></div>
+      <div class="stat"><b>${c.mastered}</b><span>выучено</span></div>
+    </div>
+    <div class="h2">Календарь</div>
+    <div class="card"><div class="cal">${cal}</div>
+      <div class="muted" style="font-size:13px;margin-top:12px;line-height:1.5">Чёрный — цель выполнена, серый — занимались меньше цели, сиреневый — выходной (один в неделю, серия не прерывается).</div></div>
+    <div class="h2">Настройки</div>
+    <div class="card" style="padding:6px 18px">
+      <div class="setting"><span>Цель в день</span><div class="stepper"><button class="icon-btn outline" data-step="goal:-5" aria-label="Меньше">−</button><span>${S.settings.goal} мин</span><button class="icon-btn outline" data-step="goal:5" aria-label="Больше">+</button></div></div>
+      <div class="setting"><span>Новых слов в день</span><div class="stepper"><button class="icon-btn outline" data-step="newPerDay:-5" aria-label="Меньше">−</button><span>${S.settings.newPerDay}</span><button class="icon-btn outline" data-step="newPerDay:5" aria-label="Больше">+</button></div></div>
+    </div>
+    <div class="h2">Напоминание</div>
+    <details class="card"><summary style="font-weight:700;cursor:pointer">Как настроить ежедневное напоминание</summary>
+      <ol class="muted" style="line-height:1.6;padding-left:20px;margin-bottom:0">
+        <li>Откройте приложение «Команды» на iPhone → вкладка «Автоматизация» → «+».</li>
+        <li>Выберите «Время суток», укажите время и «Ежедневно», затем «Запускать сразу».</li>
+        <li>Добавьте действие «Открыть приложение» и выберите <b>repe</b> (или «Открыть URL» со ссылкой на repe).</li>
+        <li>Готово: каждый день в это время repe будет открываться сам.</li>
+      </ol></details>
+    <div class="h2">Резервная копия</div>
+    <div class="card stack">
+      <div class="muted" style="font-size:14px;line-height:1.5">Прогресс хранится только на этом телефоне. Время от времени сохраняйте копию в файл, например в iCloud Drive.</div>
+      <div class="row"><button class="pill small light" id="exp">Сохранить копию</button><button class="pill small light" id="impBtn">Загрузить копию</button></div>
+      <input type="file" id="imp" accept="application/json,.json" hidden>
+    </div>
+    <button class="link" id="reset" style="margin-top:14px;color:#8A8A86">Сбросить весь прогресс</button>
+  </div>`;
+  $app.querySelectorAll('[data-step]').forEach((b) => b.addEventListener('click', () => {
+    const [k, v] = b.dataset.step.split(':');
+    const lim = k === 'goal' ? [5, 60] : [5, 30];
+    S.settings[k] = Math.min(lim[1], Math.max(lim[0], S.settings[k] + +v));
+    save(); renderStats();
+  }));
+  document.getElementById('exp').onclick = exportBackup;
+  document.getElementById('impBtn').onclick = () => document.getElementById('imp').click();
+  document.getElementById('imp').onchange = importBackup;
+  const reset = document.getElementById('reset');
+  reset.onclick = () => {
+    if (reset.dataset.armed) { S = freshState(); rebuildIndex(); save(true); toast('Прогресс сброшен'); go('home'); }
+    else { reset.dataset.armed = '1'; reset.textContent = 'Точно сбросить? Нажмите ещё раз'; reset.style.color = '#111'; }
+  };
+}
+async function exportBackup() {
+  const name = `repe-копия-${todayKey()}.json`;
+  const blob = new Blob([JSON.stringify(S)], { type: 'application/json' });
+  const file = new File([blob], name, { type: 'application/json' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: 'repe: резервная копия' }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+function importBackup(e) {
+  const f = e.target.files[0]; if (!f) return;
+  const r = new FileReader();
+  r.onload = () => {
+    try {
+      const data = JSON.parse(r.result);
+      if (!data || data.v !== 1 || typeof data.w !== 'object') throw new Error('bad');
+      S = Object.assign(freshState(), data); S.settings = Object.assign({ newPerDay: 10, goal: 15 }, data.settings || {}); rebuildIndex(); save(true);
+      toast('Копия загружена'); go('home');
+    } catch (err) { toast('Это не похоже на копию repe'); }
+  };
+  r.readAsText(f);
+}
+
+/* ---------- таймер активного времени ---------- */
+['pointerdown', 'keydown', 'touchstart'].forEach((ev) => document.addEventListener(ev, () => { lastInteraction = Date.now(); }, { passive: true }));
+let tick = 0;
+setInterval(() => {
+  if (document.hidden) return;
+  if (!['session', 'sort'].includes(view.tab)) return;
+  if (Date.now() - lastInteraction > 45000) return;
+  const d = today();
+  const before = d.sec;
+  d.sec++;
+  if (before < goalSec() && d.sec >= goalSec() && !d.goalShown) { d.goalShown = true; if (view.tab === 'session') goalReachedPending = true; else toast('Цель на сегодня выполнена!'); save(true); }
+  if (++tick % 5 === 0) save();
+}, 1000);
+document.addEventListener('visibilitychange', () => { if (document.hidden) save(true); });
+
+/* ---------- запуск ---------- */
+async function init() {
+  load();
+  try {
+    const data = window.REPE_WORDS;
+    if (!Array.isArray(data)) throw new Error('no words');
+    BASE = data.map((w) => ({ ...w, id: 'b' + w.id }));
+  } catch (e) {
+    $app.innerHTML = '<p class="muted">Не удалось загрузить слова. Проверьте подключение и обновите страницу.</p>';
+    return;
+  }
+  rebuildIndex();
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  go('home');
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+}
+init();
