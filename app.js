@@ -113,8 +113,13 @@ function newAvailable() {
   const k = todayKey();
   const ids = Object.keys(S.w).filter((id) => usable(id) && S.w[id].s === 'learn' && S.w[id].st < 3);
   const started = ids.filter((id) => S.w[id].intro);
-  const fresh = ids.filter((id) => !S.w[id].intro)
-    .sort((a, b) => (S.w[b].tutor ? 1 : 0) - (S.w[a].tutor ? 1 : 0) || (S.w[a].order || 0) - (S.w[b].order || 0));
+  // новые слова: по очереди одно с урока, одно из базы
+  const byOrder = (a, b) => (S.w[a].order || 0) - (S.w[b].order || 0);
+  const pool = ids.filter((id) => !S.w[id].intro);
+  const tq = pool.filter((id) => S.w[id].tutor).sort(byOrder);
+  const bq = pool.filter((id) => !S.w[id].tutor).sort(byOrder);
+  const fresh = [];
+  for (let i = 0; i < Math.max(tq.length, bq.length); i++) { if (tq[i]) fresh.push(tq[i]); if (bq[i]) fresh.push(bq[i]); }
   const introducedToday = Object.keys(S.w).filter((id) => S.w[id].intro === k).length;
   const allowance = Math.max(0, S.settings.newPerDay + (d.extra || 0) - introducedToday);
   return { started, fresh: fresh.slice(0, allowance), freshTotal: fresh.length };
@@ -230,7 +235,7 @@ function renderHome() {
   const { count } = streakInfo();
   let newCard;
   if (newCount > 0) {
-    newCard = `<div class="big-card dark"><div class="label">Новые слова</div><div class="title">${newCount} на сегодня</div><div class="sub">${na.fresh.some((id) => S.w[id].tutor) ? 'слова с урока — первыми' : '&nbsp;'}</div><div class="spacer"></div><button class="pill small" data-act="start-new">Начать</button></div>`;
+    newCard = `<div class="big-card dark"><div class="label">Новые слова</div><div class="title">${newCount} на сегодня</div><div class="sub">${(() => { const t = na.fresh.some((id) => S.w[id].tutor), b = na.fresh.some((id) => !S.w[id].tutor); return t && b ? 'с урока и из базы' : t ? 'слова с урока' : '&nbsp;'; })()}</div><div class="spacer"></div><button class="pill small" data-act="start-new">Начать</button></div>`;
   } else if (na.freshTotal > 0) {
     newCard = `<div class="big-card dark"><div class="label">Новые слова</div><div class="title">На сегодня всё</div><div class="sub" style="color:#A8A8A4">норма ${S.settings.newPerDay} в день</div><div class="spacer"></div><button class="pill small" data-act="more-new">Ещё 5</button></div>`;
   } else {
