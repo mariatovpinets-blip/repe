@@ -369,9 +369,8 @@ function renderSort() {
         <span class="tag l">ЗНАЮ</span><span class="tag r">УЧИТЬ</span>${cardFace(w)}
       </div>
     </div>
-    <div class="center muted" style="font-size:13px;margin-bottom:14px">свайп влево — знаю, вправо — учить</div>
-    <div class="row"><button class="pill light block" data-act="known">Знаю</button><button class="pill block" data-act="learn">Учить</button></div>
-    ${c.learning ? `<button class="link" data-act="study" style="display:block;margin:10px auto 0">Учу ${words(c.learning)} → к занятию</button>` : ''}
+    <div class="center muted" style="font-size:14px;margin-bottom:6px">свайп влево — знаю, вправо — учить</div>
+    ${c.learning ? `<button class="link" data-act="study" style="display:block;margin:6px auto 0">Учу ${words(c.learning)} → к занятию</button>` : ''}
   </div>`;
   const top = document.getElementById('top');
   let revealed = false;
@@ -384,8 +383,6 @@ function renderSort() {
       save(); renderSort();
     }, 180);
   };
-  $app.querySelector('[data-act="known"]').onclick = () => decide(-1);
-  $app.querySelector('[data-act="learn"]').onclick = () => decide(1);
   $app.querySelector('[data-act="speak"]').onclick = () => speak(full(w));
   $app.querySelector('[data-act="study"]')?.addEventListener('click', () => startSession('new'));
   $app.querySelector('[data-act="undo"]').onclick = undoSort;
