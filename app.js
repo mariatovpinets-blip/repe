@@ -261,7 +261,21 @@ function renderHome() {
 }
 
 /* ---------- Сортировка (свайпы) ---------- */
-function unsortedList() { return BASE.filter((w) => !S.w[w.id]); }
+function curTopic() { return localStorage.getItem('repe-topic') || ''; }
+function unsortedList(all) { const t = all ? '' : curTopic(); return BASE.filter((w) => !S.w[w.id] && (!t || w.t === t)); }
+function topicBar() {
+  const t = curTopic();
+  const left = {}; let total = 0;
+  for (const w of BASE) if (!S.w[w.id]) { left[w.t] = (left[w.t] || 0) + 1; total++; }
+  const topics = window.REPE_TOPICS || [];
+  const chip = (id, label, n) => `<button class="tchip ${t === id ? 'on' : ''}" data-topic="${id}">${esc(label)} <span>${n}</span></button>`;
+  return `<div class="tbar" id="tbar">${chip('', 'Все темы', total)}${topics.filter(([id]) => left[id] || id === t).map(([id, label]) => chip(id, label, left[id] || 0)).join('')}</div>`;
+}
+function bindTopicBar() {
+  const bar = document.getElementById('tbar'); if (!bar) return;
+  const on = bar.querySelector('.on'); if (on && on.dataset.topic) bar.scrollLeft = on.offsetLeft - 20;
+  bar.querySelectorAll('[data-topic]').forEach((b) => b.addEventListener('click', () => { localStorage.setItem('repe-topic', b.dataset.topic); fastSel = new Set(); renderSort(); }));
+}
 function cardFace(w, opts = {}) {
   const long = w.es.length > 11 ? 'long' : '';
   const back = opts.revealed ? `<div class="tr">${trHtml(w)}</div>${w.ex ? `<div class="ex"><i>${esc(w.ex)}</i><br>${esc(w.exRu)}</div>` : ''}` : `<div class="hint">${opts.hint || 'нажмите, чтобы увидеть перевод'}</div>`;
@@ -283,7 +297,7 @@ function undoSort() {
 }
 function renderFast() {
   const list = unsortedList();
-  const sorted = BASE.length - list.length;
+  const sorted = BASE.length - unsortedList(true).length;
   const pct = BASE.length ? Math.round((sorted / BASE.length) * 100) : 0;
   const group = list.slice(0, 12);
   const c = counts();
@@ -293,7 +307,8 @@ function renderFast() {
       ${modeToggle()}
       <div style="width:44px"></div>
     </div>
-    <div class="row between muted" style="font-size:13px;margin-top:14px"><span>Разобрано ${sorted} из ${BASE.length}</span><span>учу: ${c.learning}</span></div>
+    ${topicBar()}
+    <div class="row between muted" style="font-size:13px;margin-top:12px"><span>Разобрано ${sorted} из ${BASE.length}</span><span>учу: ${c.learning}</span></div>
     <div class="bar thin" style="margin-top:8px"><div style="width:${pct}%"></div></div>
     <p class="muted center" style="font-size:14px;line-height:1.5;margin:16px 8px">Нажмите на слова, которые <b style="color:var(--ink)">не знаете</b>. Остальные отметятся как «знаю».</p>
     <div class="fastgrid">${group.map((w) => {
@@ -303,7 +318,7 @@ function renderFast() {
     <button class="pill block" data-act="next" style="margin-top:16px">${fastSel.size ? `Учить ${words(fastSel.size)}, остальные знаю` : 'Все знаю — дальше'}</button>
     ${c.learning ? `<button class="link" data-act="study" style="display:block;margin:6px auto 0">Учу ${words(c.learning)} → к занятию</button>` : ''}
   </div>`;
-  bindModeToggle();
+  bindModeToggle(); bindTopicBar();
   $app.querySelector('[data-act="undo"]').onclick = undoSort;
   $app.querySelector('[data-act="study"]')?.addEventListener('click', () => startSession('new'));
   $app.querySelectorAll('.fchip').forEach((b) => b.addEventListener('click', () => {
@@ -318,11 +333,19 @@ function renderFast() {
     fastSel = new Set(); save(); renderSort(); window.scrollTo(0, 0);
   };
 }
+function renderTopicDone() {
+  const label = ((window.REPE_TOPICS || []).find(([id]) => id === curTopic()) || [, ''])[1];
+  $app.innerHTML = `<div class="done-wrap fade-in" style="min-height:70vh"><div>${ICON.sun}</div><div class="done-title">Тема «${esc(label)}»<br><b>разобрана!</b></div>
+    <div class="stack" style="width:100%;max-width:340px"><button class="pill block" data-act="all">Другие темы</button><button class="pill light block" data-act="study">К занятию</button></div></div>`;
+  $app.querySelector('[data-act="all"]').onclick = () => { localStorage.setItem('repe-topic', ''); renderSort(); };
+  $app.querySelector('[data-act="study"]').onclick = () => startSession('new');
+}
 function renderSort() {
+  if (!unsortedList().length && curTopic() && unsortedList(true).length) { renderTopicDone(); return; }
   if (sortMode() === 'fast' && unsortedList().length) { renderFast(); return; }
   const list = unsortedList();
   const c = counts();
-  const sorted = BASE.length - list.length;
+  const sorted = BASE.length - unsortedList(true).length;
   const pct = BASE.length ? Math.round((sorted / BASE.length) * 100) : 0;
   if (!list.length) {
     $app.innerHTML = `<div class="done-wrap fade-in"><div>${ICON.sun}</div><div class="done-title">Вся база <b>разобрана!</b></div><div class="muted">Знаю: ${c.known}. Учу: ${c.learning + c.mastered}.</div><button class="pill" data-act="home">На главную</button></div>`;
@@ -336,7 +359,8 @@ function renderSort() {
       ${modeToggle()}
       <button class="icon-btn" data-act="speak" aria-label="Послушать">${ICON.speak}</button>
     </div>
-    <div class="row between muted" style="font-size:13px;margin-top:14px"><span>Разобрано ${sorted} из ${BASE.length}</span><span>учу: ${c.learning}</span>
+    ${topicBar()}
+    <div class="row between muted" style="font-size:13px;margin-top:12px"><span>Разобрано ${sorted} из ${BASE.length}</span><span>учу: ${c.learning}</span>
     </div>
     <div class="bar thin" style="margin-top:8px"><div style="width:${pct}%"></div></div>
     <div class="stage">
@@ -365,7 +389,7 @@ function renderSort() {
   $app.querySelector('[data-act="speak"]').onclick = () => speak(full(w));
   $app.querySelector('[data-act="study"]')?.addEventListener('click', () => startSession('new'));
   $app.querySelector('[data-act="undo"]').onclick = undoSort;
-  bindModeToggle();
+  bindModeToggle(); bindTopicBar();
   const flip = () => { revealed = !revealed; top.innerHTML = `<span class="tag l">ЗНАЮ</span><span class="tag r">УЧИТЬ</span>${cardFace(w, { revealed })}`; };
   top.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } if (e.key === 'ArrowLeft') decide(-1); if (e.key === 'ArrowRight') decide(1); });
   // свайп

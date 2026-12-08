@@ -208,3 +208,11 @@ textarea:focus { box-shadow: 0 0 0 2px var(--ink); }
 .fchip b { font-size: 17px; font-weight: 700; word-break: break-word; }
 .fchip span { font-size: 13px; color: #B5B5B1; }
 .fchip.on { background: var(--ink); color: #fff; }
+
+/* Темы */
+.tbar { display: flex; gap: 8px; overflow-x: auto; margin: 14px -20px 0; padding: 0 20px 2px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.tbar::-webkit-scrollbar { display: none; }
+.tchip { flex: 0 0 auto; height: 38px; padding: 0 14px; border-radius: 19px; border: 0; background: var(--card); font-size: 14px; font-weight: 600; color: var(--ink); white-space: nowrap; }
+.tchip span { color: #8A8A86; font-weight: 500; margin-left: 2px; }
+.tchip.on { background: var(--ink); color: #fff; }
+.tchip.on span { color: #B5B5B1; }
