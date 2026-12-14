@@ -121,7 +121,12 @@ function newAvailable() {
   const fresh = [];
   for (let i = 0; i < Math.max(tq.length, bq.length); i++) { if (tq[i]) fresh.push(tq[i]); if (bq[i]) fresh.push(bq[i]); }
   const introducedToday = Object.keys(S.w).filter((id) => S.w[id].intro === k).length;
-  const allowance = Math.max(0, S.settings.newPerDay + (d.extra || 0) - introducedToday);
+  // в дни с большим числом повторений новых слов меньше, чтобы урок уложился в цель дня
+  // (≈15 с на повторение, ≈60 с на новое слово; минимум 3 новых)
+  const load = dueReviews().length + (d.rev || 0);
+  const fit = Math.max(3, Math.floor((goalSec() - load * 15) / 60));
+  const perDay = Math.min(S.settings.newPerDay, fit);
+  const allowance = Math.max(0, perDay + (d.extra || 0) - introducedToday);
   return { started, fresh: fresh.slice(0, allowance), freshTotal: fresh.length };
 }
 function markLearn(id, tutor) {
@@ -263,7 +268,7 @@ function renderHome() {
   if (newCount) parts.push(`${newCount} ${plural(newCount, 'новое слово', 'новых слова', 'новых слов')}`);
   let lessonCard;
   if (due || newCount) {
-    lessonCard = `<div class="big-card dark lesson"><div class="label">Урок на сегодня</div><div class="title">${parts.join(' · ')}</div><div class="sub">${newCount && tutorNew ? 'есть слова с урока' : '&nbsp;'}</div><div class="spacer"></div><button class="pill" data-act="start-lesson">Начать урок</button></div>`;
+    lessonCard = `<div class="big-card dark lesson"><div class="label">Урок на сегодня</div><div class="title">${parts.join(' · ')}</div><div class="sub">${due > 20 && newCount < S.settings.newPerDay ? 'новых меньше: сегодня много повторений' : newCount && tutorNew ? 'есть слова с урока' : '&nbsp;'}</div><div class="spacer"></div><button class="pill" data-act="start-lesson">Начать урок</button></div>`;
   } else {
     lessonCard = `<div class="big-card dark lesson"><div class="label">Урок на сегодня</div><div class="title">На сегодня всё</div><div class="sub" style="color:#A8A8A4">${na.freshTotal ? 'можно взять ещё новых слов' : 'разберите базу или добавьте слова'}</div><div class="spacer"></div>${na.freshTotal ? '<button class="pill" data-act="more-new">Ещё 5 новых</button>' : '<button class="pill" data-act="tab" data-tab="sort">Разобрать</button>'}</div>`;
   }
