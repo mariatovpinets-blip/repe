@@ -166,13 +166,37 @@ function pickVoice() {
     || vs.find((v) => v.lang === 'es-ES') || vs.find((v) => /^es[-_]ES/i.test(v.lang)) || vs.find((v) => /^es/i.test(v.lang)) || null;
 }
 if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+let curUtter = null, speechUnlocked = false, speechOk = null, speechWarned = false;
+// iOS: озвучка заработает только после первого касания — «разблокируем» её пустой фразой
+function unlockSpeech() {
+  if (speechUnlocked || !('speechSynthesis' in window)) return;
+  speechUnlocked = true;
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; u.lang = 'es-ES'; speechSynthesis.speak(u); } catch (e) {}
+}
+['touchend', 'click'].forEach((ev) => document.addEventListener(ev, unlockSpeech, { passive: true }));
 function speak(text) {
   if (!('speechSynthesis' in window)) { toast('Озвучка недоступна на этом устройстве'); return; }
-  speechSynthesis.cancel();
+  const ss = speechSynthesis;
+  if (!esVoice) pickVoice();
+  const busy = ss.speaking || ss.pending;
+  if (busy) ss.cancel();
   const u = new SpeechSynthesisUtterance(text);
   u.lang = 'es-ES'; u.rate = 0.9;
   if (esVoice) u.voice = esVoice;
-  speechSynthesis.speak(u);
+  curUtter = u; // держим ссылку, иначе фраза может потеряться
+  let started = false;
+  u.onstart = () => { started = true; speechOk = true; };
+  u.onerror = (e) => { if (e.error !== 'interrupted' && e.error !== 'canceled') noSound(); };
+  const go = () => { try { ss.resume(); ss.speak(u); } catch (e) { noSound(); } };
+  // после cancel() iOS иногда глотает следующую фразу — даём паузу
+  if (busy) setTimeout(go, 120); else go();
+  setTimeout(() => { if (!started && curUtter === u && !ss.speaking) noSound(); }, 2500);
+}
+function noSound() {
+  if (speechOk) return; // звук уже работал — разовый сбой
+  speechOk = false;
+  if (view.tab === 'session' && session && session.cur && session.cur.mode === 'listen' && !session.cur.answered) renderSession();
+  if (!speechWarned) { speechWarned = true; toast('Звук не воспроизводится. Проверьте громкость и беззвучный режим'); }
 }
 
 /* ---------- общий интерфейс ---------- */
@@ -448,7 +472,7 @@ function nextCard() {
   const st = S.w[item.id];
   if (!w || !st) return nextCard();
   const pick = (a) => { a = a.filter(Boolean); return a[Math.floor(Math.random() * a.length)]; };
-  const canListen = 'speechSynthesis' in window;
+  const canListen = 'speechSynthesis' in window && speechOk !== false;
   const clz = clozeOf(w);
   let mode;
   if (item.kind === 'review') mode = pick(['es2ru', 'ru2es', canListen && 'listen', 'tf', clz && 'cloze', clz && 'cloze']);
@@ -553,7 +577,7 @@ function renderSession() {
     body = `<div class="wcard" style="position:relative;height:auto;min-height:220px;margin:18px 0">${face}</div>
       <div class="options">${s.cur.opts.map((o, i) => `<button class="opt" data-opt="${i}">${byEs ? esc(full(o)) : esc(o.ru)}</button>`).join('')}</div>`;
   } else if (mode === 'listen') {
-    const shown = s.cur.answered;
+    const shown = s.cur.answered || speechOk === false;
     body = `<div class="wcard" style="position:relative;height:auto;min-height:220px;margin:18px 0">
         ${shown ? `<div class="art">${esc(w.art)}</div><div class="word ${w.es.length > 11 ? 'long' : ''}">${esc(w.es)}</div>` : `<button class="icon-btn listen-big" data-act="replay" aria-label="Послушать ещё раз">${ICON.speak}</button><div class="hint">послушайте и выберите перевод</div>`}
       </div>
