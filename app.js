@@ -257,15 +257,16 @@ function renderHome() {
   const na = newAvailable();
   const newCount = na.started.length + na.fresh.length;
   const { count } = streakInfo();
-  let newCard;
-  if (newCount > 0) {
-    newCard = `<div class="big-card dark"><div class="label">Новые слова</div><div class="title">${newCount} на сегодня</div><div class="sub">${(() => { const t = na.fresh.some((id) => S.w[id].tutor), b = na.fresh.some((id) => !S.w[id].tutor); return t && b ? 'с урока и из базы' : t ? 'слова с урока' : '&nbsp;'; })()}</div><div class="spacer"></div><button class="pill small" data-act="start-new">Начать</button></div>`;
-  } else if (na.freshTotal > 0) {
-    newCard = `<div class="big-card dark"><div class="label">Новые слова</div><div class="title">На сегодня всё</div><div class="sub" style="color:#A8A8A4">норма ${S.settings.newPerDay} в день</div><div class="spacer"></div><button class="pill small" data-act="more-new">Ещё 5</button></div>`;
+  const tutorNew = na.fresh.some((id) => S.w[id].tutor);
+  const parts = [];
+  if (due) parts.push(`${due} ${plural(due, 'повторение', 'повторения', 'повторений')}`);
+  if (newCount) parts.push(`${newCount} ${plural(newCount, 'новое слово', 'новых слова', 'новых слов')}`);
+  let lessonCard;
+  if (due || newCount) {
+    lessonCard = `<div class="big-card dark lesson"><div class="label">Урок на сегодня</div><div class="title">${parts.join(' · ')}</div><div class="sub">${newCount && tutorNew ? 'есть слова с урока' : '&nbsp;'}</div><div class="spacer"></div><button class="pill" data-act="start-lesson">Начать урок</button></div>`;
   } else {
-    newCard = `<div class="big-card dark"><div class="label">Новые слова</div><div class="title">Нечего учить</div><div class="sub" style="color:#A8A8A4">разберите слова или добавьте свои</div><div class="spacer"></div><button class="pill small" data-act="tab" data-tab="sort">Разобрать</button></div>`;
+    lessonCard = `<div class="big-card dark lesson"><div class="label">Урок на сегодня</div><div class="title">На сегодня всё</div><div class="sub" style="color:#A8A8A4">${na.freshTotal ? 'можно взять ещё новых слов' : 'разберите базу или добавьте слова'}</div><div class="spacer"></div>${na.freshTotal ? '<button class="pill" data-act="more-new">Ещё 5 новых</button>' : '<button class="pill" data-act="tab" data-tab="sort">Разобрать</button>'}</div>`;
   }
-  const revCard = `<div class="big-card"><div class="label">Повторение</div><div class="title">${due ? words(due) + ' ждут' : 'Всё повторено'}</div><div class="sub">${due ? '' : 'новые повторения появятся позже'}</div><div class="spacer"></div><button class="pill small light" data-act="start-rev" ${due ? '' : 'disabled'}>Начать</button></div>`;
   $app.innerHTML = `<div class="fade-in">
     <div class="row between">
       <div class="row streak" title="Дней подряд с выполненной целью">${ICON.flame}<span>${count}</span></div>
@@ -273,7 +274,7 @@ function renderHome() {
       <div style="width:56px"></div>
     </div>
     ${weekStrip()}
-    <div class="grid2" style="margin-top:16px">${revCard}${newCard}</div>
+    <div style="margin-top:16px">${lessonCard}</div>
     ${goalBlock()}
     <div class="h2">Мои слова</div>
     <div class="grid3">
@@ -283,9 +284,8 @@ function renderHome() {
     </div>
     ${c.unsorted ? `<button class="card row between" data-act="tab" data-tab="sort" style="width:100%;border:0;margin-top:10px;text-align:left"><span><b>Разобрать базу</b><br><span class="muted" style="font-size:14px">осталось ${words(c.unsorted)} из ${BASE.length}</span></span><span aria-hidden="true">→</span></button>` : ''}
   </div>`;
-  $app.querySelector('[data-act="start-rev"]')?.addEventListener('click', () => startSession('rev'));
-  $app.querySelector('[data-act="start-new"]')?.addEventListener('click', () => startSession('new'));
-  $app.querySelector('[data-act="more-new"]')?.addEventListener('click', () => { today().extra = (today().extra || 0) + 5; save(); startSession('new'); });
+  $app.querySelector('[data-act="start-lesson"]')?.addEventListener('click', () => startSession('mix'));
+  $app.querySelector('[data-act="more-new"]')?.addEventListener('click', () => { today().extra = (today().extra || 0) + 5; save(); startSession('mix'); });
   $app.querySelectorAll('[data-act="tab"]').forEach((b) => b.addEventListener('click', () => go(b.dataset.tab)));
 }
 
@@ -448,7 +448,17 @@ function startSession(first) {
   const reviews = due.map((id) => ({ id, kind: 'review' }));
   const news = [];
   for (const id of [...na.started, ...na.fresh]) news.push({ id, kind: 'learn' });
-  let queue = first === 'rev' ? [...reviews, ...news] : [...news, ...reviews];
+  let queue;
+  if (first === 'rev') queue = [...reviews, ...news];
+  else if (first === 'new') queue = [...news, ...reviews];
+  else { // урок: вперемешку — два повторения, одно новое
+    queue = [];
+    let r = 0, n = 0;
+    while (r < reviews.length || n < news.length) {
+      for (let k = 0; k < 2 && r < reviews.length; k++) queue.push(reviews[r++]);
+      if (n < news.length) queue.push(news[n++]);
+    }
+  }
   if (!queue.length) { toast('Сейчас нечего повторять'); return; }
   session = { queue, cur: null, done: 0, sinceP: 0, recent: [] };
   view = { tab: 'session' };

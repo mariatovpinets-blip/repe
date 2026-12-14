@@ -231,3 +231,6 @@ textarea:focus { box-shadow: 0 0 0 2px var(--ink); }
 .gap { display: inline-block; min-width: 80px; border-bottom: 2px solid var(--ink); margin: 0 4px; }
 .gap.filled { border-bottom: 0; }
 .pill.pick { outline: 2px solid var(--ink); outline-offset: 3px; }
+.big-card.lesson { min-height: 190px; padding: 24px 20px; }
+.big-card.lesson .title { font-size: 24px; }
+.big-card.lesson .pill { min-width: 200px; }
