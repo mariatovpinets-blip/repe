@@ -426,7 +426,7 @@ function startSession(first) {
   for (const id of [...na.started, ...na.fresh]) news.push({ id, kind: 'learn' });
   let queue = first === 'rev' ? [...reviews, ...news] : [...news, ...reviews];
   if (!queue.length) { toast('Сейчас нечего повторять'); return; }
-  session = { queue, cur: null, done: 0 };
+  session = { queue, cur: null, done: 0, sinceP: 0, recent: [] };
   view = { tab: 'session' };
   setFullscreen(true);
   nextCard();
@@ -437,18 +437,31 @@ function insertLater(item, gap) {
 }
 function nextCard() {
   if (goalReachedPending) { goalReachedPending = false; view = { tab: 'done' }; render(); return; }
+  // каждые ~8 карточек — разминка «Пары»
+  if (session.sinceP >= 8 && session.queue.length) {
+    const pw = pairsPool();
+    if (pw.length >= 4) { session.sinceP = 0; session.cur = { mode: 'pairs', pairs: pw, sel: null, done: new Set() }; render(); return; }
+  }
   const item = session.queue.shift();
   if (!item) { view = { tab: 'finished' }; render(); return; }
   const w = BYID.get(item.id);
   const st = S.w[item.id];
   if (!w || !st) return nextCard();
+  const pick = (a) => { a = a.filter(Boolean); return a[Math.floor(Math.random() * a.length)]; };
+  const canListen = 'speechSynthesis' in window;
+  const clz = clozeOf(w);
   let mode;
-  if (item.kind === 'review') mode = Math.random() < 0.5 ? 'es2ru' : 'ru2es';
+  if (item.kind === 'review') mode = pick(['es2ru', 'ru2es', canListen && 'listen', 'tf', clz && 'cloze', clz && 'cloze']);
   else if (item.kind === 'again') mode = 'es2ru';
-  else mode = ['quiz', 'es2ru', 'ru2es'][Math.min(st.st, 2)];
+  else mode = [() => 'quiz', () => pick(['es2ru', canListen && 'listen']), () => pick(['ru2es', clz && 'cloze'])][Math.min(st.st, 2)]();
   if (item.kind === 'learn' && !st.intro) { st.intro = todayKey(); save(); }
-  session.cur = { item, w, mode, revealed: false, answered: false };
+  session.sinceP++;
+  if (!session.recent.includes(w.id)) { session.recent.push(w.id); if (session.recent.length > 12) session.recent.shift(); }
+  session.cur = { item, w, mode, revealed: false, answered: false, clz };
+  if (mode === 'listen' || mode === 'cloze') session.cur.opts = shuffle([w, ...distractors(w)]);
+  if (mode === 'tf') { const d0 = distractors(w)[0]; session.cur.tfTrue = !d0 || Math.random() < 0.5; session.cur.tfRu = session.cur.tfTrue ? w.ru : d0.ru; }
   render();
+  if (mode === 'listen') setTimeout(() => speak(full(w)), 250);
 }
 function distractors(w) {
   // для слов с английским переводом варианты — испанские слова; для остальных — русские переводы
@@ -467,15 +480,66 @@ function distractors(w) {
   }
   return pool;
 }
+function clozeOf(w) {
+  if (!w.ex) return null;
+  const base = w.es.split('/')[0].replace(/\s+(el|la)$/, '').trim();
+  const lo = w.ex.toLowerCase();
+  let i = lo.indexOf(base.toLowerCase()), len = base.length;
+  if (i < 0 && !base.includes(' ')) {
+    // глагол или изменённая форма: ищем слово с тем же началом
+    let stem = base.toLowerCase().replace(/se$/, '');
+    stem = /(ar|er|ir)$/.test(stem) ? stem.slice(0, -2) : stem.replace(/[oa]$/, '');
+    if (stem.length >= 3) {
+      const m = new RegExp('(^|[^a-záéíóúüñ])(' + stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[a-záéíóúüñ]*)', 'i').exec(w.ex);
+      if (m) { i = m.index + m[1].length; len = m[2].length; }
+    }
+  }
+  if (i < 0) return null;
+  while (/[a-záéíóúüñ]/i.test(w.ex[i + len] || '') && len < base.length + 3) len++; // множественное число
+  const before = w.ex.slice(0, i), after = w.ex.slice(i + len);
+  if (/[a-záéíóúüñ]$/i.test(before) || /^[a-záéíóúüñ]/i.test(after)) return null;
+  return { before, after, word: w.ex.slice(i, i + len) };
+}
+function pairsPool() {
+  const seen = new Set(), seenRu = new Set(), out = [];
+  const cand = [...session.recent, ...shuffle(Object.keys(S.w).filter((id) => S.w[id].s === 'learn' && (S.w[id].st >= 1)))];
+  for (const id of cand) {
+    const w = BYID.get(id); if (!w || !usable(id) || seen.has(id) || seenRu.has(w.ru) || w.lang === 'en') continue;
+    seen.add(id); seenRu.add(w.ru); out.push(w); if (out.length === 5) break;
+  }
+  return out;
+}
+function renderPairs() {
+  const c = session.cur;
+  if (!c.left) { c.left = shuffle([...c.pairs]); c.right = shuffle([...c.pairs]); }
+  const btn = (w, side) => `<button class="opt pair ${c.done.has(w.id) ? 'gone' : ''} ${c.sel && c.sel.side === side && c.sel.id === w.id ? 'sel' : ''}" data-side="${side}" data-id="${esc(w.id)}" ${c.done.has(w.id) ? 'disabled' : ''}>${esc(side === 'l' ? full(w) : w.ru)}</button>`;
+  $app.innerHTML = `<div class="fade-in">
+    <div class="row between"><button class="icon-btn" data-act="close" aria-label="Закрыть">${ICON.close}</button><div class="muted" style="font-size:14px">Пары · соедините слово и перевод</div><span style="width:44px"></span></div>
+    <div class="pairs">${c.left.map((w) => btn(w, 'l')).join('')}${c.right.map((w) => btn(w, 'r')).join('')}</div>
+  </div>`;
+  $app.querySelector('[data-act="close"]').onclick = () => go('home');
+  $app.querySelectorAll('.pair').forEach((b) => b.addEventListener('click', () => {
+    const side = b.dataset.side, id = b.dataset.id;
+    if (side === 'l') speak(full(BYID.get(id)));
+    if (!c.sel || c.sel.side === side) { c.sel = { side, id }; renderPairs(); return; }
+    if (c.sel.id === id) {
+      c.done.add(id); c.sel = null; renderPairs();
+      if (c.done.size === c.pairs.length) setTimeout(nextCard, 500);
+    } else {
+      b.classList.add('wrong'); c.sel = null; setTimeout(renderPairs, 450);
+    }
+  }));
+}
 function renderSession() {
   const s = session; if (!s || !s.cur) return;
+  if (s.cur.mode === 'pairs') return renderPairs();
   const { w, mode } = s.cur;
   const left = s.queue.length + 1;
   const d = today();
   const pct = Math.min(100, Math.round((d.sec / goalSec()) * 100));
   const head = `<div class="row between">
       <button class="icon-btn" data-act="close" aria-label="Закрыть">${ICON.close}</button>
-      <div class="muted" style="font-size:14px">${mode === 'quiz' ? 'Новое слово' : s.cur.item.kind === 'review' ? 'Повторение' : 'Закрепляем'} · осталось ${left}</div>
+      <div class="muted" style="font-size:14px">${mode === 'quiz' ? 'Новое слово' : mode === 'listen' ? 'На слух' : mode === 'cloze' ? 'Слово в примере' : mode === 'tf' ? 'Верно или нет' : s.cur.item.kind === 'review' ? 'Повторение' : 'Закрепляем'} · осталось ${left}</div>
       <button class="icon-btn" data-act="speak" aria-label="Послушать">${ICON.speak}</button>
     </div>
     <div class="bar thin" style="margin-top:14px" title="Цель дня"><div style="width:${pct}%"></div></div>`;
@@ -488,6 +552,27 @@ function renderSession() {
       : cardFace(w, { hint: 'выберите перевод' });
     body = `<div class="wcard" style="position:relative;height:auto;min-height:220px;margin:18px 0">${face}</div>
       <div class="options">${s.cur.opts.map((o, i) => `<button class="opt" data-opt="${i}">${byEs ? esc(full(o)) : esc(o.ru)}</button>`).join('')}</div>`;
+  } else if (mode === 'listen') {
+    const shown = s.cur.answered;
+    body = `<div class="wcard" style="position:relative;height:auto;min-height:220px;margin:18px 0">
+        ${shown ? `<div class="art">${esc(w.art)}</div><div class="word ${w.es.length > 11 ? 'long' : ''}">${esc(w.es)}</div>` : `<button class="icon-btn listen-big" data-act="replay" aria-label="Послушать ещё раз">${ICON.speak}</button><div class="hint">послушайте и выберите перевод</div>`}
+      </div>
+      <div class="options">${s.cur.opts.map((o, i) => `<button class="opt" data-opt="${i}">${esc(o.ru)}</button>`).join('')}</div>`;
+  } else if (mode === 'cloze') {
+    const c = s.cur.clz;
+    const gap = s.cur.answered ? `<b class="gap filled">${esc(c.word)}</b>` : '<span class="gap">&nbsp;</span>';
+    body = `<div class="wcard" style="position:relative;height:auto;min-height:220px;margin:18px 0;padding:28px 22px">
+        <div class="cloze">${esc(c.before)}${gap}${esc(c.after)}</div>
+        <div class="hint" style="margin-top:14px">${s.cur.answered ? esc(w.exRu) : 'какое слово пропущено?'}</div>
+      </div>
+      <div class="options">${s.cur.opts.map((o, i) => `<button class="opt" data-opt="${i}">${esc(full(o))}</button>`).join('')}</div>`;
+  } else if (mode === 'tf') {
+    body = `<div class="wcard" style="position:relative;height:auto;min-height:260px;margin:18px 0">
+        <div class="art">${esc(w.art)}</div><div class="word ${w.es.length > 11 ? 'long' : ''}">${esc(w.es)}</div>
+        <div class="tr" style="margin-top:14px">= ${esc(s.cur.tfRu)}</div>
+        ${s.cur.answered ? `<div class="hint">${s.cur.tfTrue ? 'да, верно' : 'правильно: ' + esc(w.ru)}</div>` : '<div class="hint">это правильный перевод?</div>'}
+      </div>
+      <div class="row"><button class="pill light block" data-tf="0">Неверно</button><button class="pill block" data-tf="1">Верно</button></div>`;
   } else {
     const showEs = mode === 'es2ru';
     const front = showEs
@@ -506,6 +591,11 @@ function renderSession() {
   $app.querySelector('[data-act="speak"]').onclick = () => speak(full(w));
   if (mode === 'quiz') {
     $app.querySelectorAll('[data-opt]').forEach((b) => b.addEventListener('click', () => answerQuiz(+b.dataset.opt)));
+  } else if (mode === 'listen' || mode === 'cloze') {
+    $app.querySelector('[data-act="replay"]')?.addEventListener('click', () => speak(full(w)));
+    $app.querySelectorAll('[data-opt]').forEach((b) => b.addEventListener('click', () => answerChoice(+b.dataset.opt)));
+  } else if (mode === 'tf') {
+    $app.querySelectorAll('[data-tf]').forEach((b) => b.addEventListener('click', () => answerTF(b.dataset.tf === '1')));
   } else {
     const reveal = () => { if (!s.cur.revealed) { s.cur.revealed = true; if (mode === 'ru2es') speak(full(w)); renderSession(); } };
     $app.querySelector('[data-act="reveal"]')?.addEventListener('click', reveal);
@@ -529,6 +619,27 @@ function answerQuiz(i) {
   else insertLater({ id: w.id, kind: 'learn' }, 3);
   save();
   setTimeout(nextCard, ok ? 900 : 1700);
+}
+function answerChoice(i) {
+  const s = session; if (s.cur.answered) return; s.cur.answered = true;
+  const { w, opts, mode } = s.cur;
+  const ok = opts[i].id === w.id;
+  renderSession();
+  $app.querySelectorAll('[data-opt]').forEach((b) => {
+    const o = opts[+b.dataset.opt];
+    if (o.id === w.id) b.classList.add('right'); else if (+b.dataset.opt === i) b.classList.add('wrong');
+    b.disabled = true;
+  });
+  speak(mode === 'cloze' ? w.ex : full(w));
+  setTimeout(() => { s.cur.answered = false; answerCard(ok); }, ok ? (mode === 'cloze' ? 1800 : 1000) : 2400);
+}
+function answerTF(said) {
+  const s = session; if (s.cur.answered) return; s.cur.answered = true;
+  const ok = said === s.cur.tfTrue;
+  renderSession();
+  $app.querySelectorAll('[data-tf]').forEach((b) => { b.disabled = true; if ((b.dataset.tf === '1') === s.cur.tfTrue) b.classList.add('pick'); });
+  speak(full(s.cur.w));
+  setTimeout(() => { s.cur.answered = false; answerCard(ok); }, ok ? 900 : 2200);
 }
 function answerCard(ok) {
   const s = session; if (s.cur.answered) return; s.cur.answered = true;
