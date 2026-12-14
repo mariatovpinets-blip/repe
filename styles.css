@@ -220,9 +220,11 @@ textarea:focus { box-shadow: 0 0 0 2px var(--ink); }
 /* Новые упражнения */
 .pairs { display: grid; grid-template-columns: 1fr 1fr; grid-auto-flow: column; grid-template-rows: repeat(5, auto); gap: 10px; margin-top: 22px; }
 .opt.pair { text-align: center; font-size: 16px; min-height: 64px; padding: 10px 12px; transition: opacity .25s; }
-.opt.pair.sel { border-color: var(--ink); }
-.opt.pair.gone { opacity: .25; }
-.opt.pair.wrong { text-decoration: none; }
+.opt.pair { -webkit-tap-highlight-color: transparent; touch-action: manipulation; color: var(--ink); }
+.opt.pair.sel { background: var(--ink); color: #fff; }
+.opt.pair.gone { background: transparent; border-color: var(--line); color: var(--faint); text-decoration: line-through; }
+.opt.pair.miss { border-color: var(--ink); animation: shake .3s; }
+@keyframes shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
 .listen-big { width: 88px; height: 88px; border-radius: 44px; background: var(--ink); color: #fff; }
 .listen-big svg { width: 34px; height: 34px; }
 .cloze { font-size: 22px; line-height: 1.5; font-weight: 600; text-align: center; }

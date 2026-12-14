@@ -536,23 +536,36 @@ function pairsPool() {
 function renderPairs() {
   const c = session.cur;
   if (!c.left) { c.left = shuffle([...c.pairs]); c.right = shuffle([...c.pairs]); }
-  const btn = (w, side) => `<button class="opt pair ${c.done.has(w.id) ? 'gone' : ''} ${c.sel && c.sel.side === side && c.sel.id === w.id ? 'sel' : ''}" data-side="${side}" data-id="${esc(w.id)}" ${c.done.has(w.id) ? 'disabled' : ''}>${esc(side === 'l' ? full(w) : w.ru)}</button>`;
+  const btn = (w, side) => `<button class="opt pair" data-side="${side}" data-id="${esc(w.id)}">${esc(side === 'l' ? full(w) : w.ru)}</button>`;
   $app.innerHTML = `<div class="fade-in">
     <div class="row between"><button class="icon-btn" data-act="close" aria-label="Закрыть">${ICON.close}</button><div class="muted" style="font-size:14px">Пары · соедините слово и перевод</div><span style="width:44px"></span></div>
     <div class="pairs">${c.left.map((w) => btn(w, 'l')).join('')}${c.right.map((w) => btn(w, 'r')).join('')}</div>
   </div>`;
   $app.querySelector('[data-act="close"]').onclick = () => go('home');
-  $app.querySelectorAll('.pair').forEach((b) => b.addEventListener('click', () => {
+  const all = [...$app.querySelectorAll('.pair')];
+  // обновляем только классы, без перерисовки — так нажатия на iPhone не теряются
+  const paint = () => all.forEach((b) => {
+    const id = b.dataset.id, side = b.dataset.side;
+    b.classList.toggle('gone', c.done.has(id));
+    b.classList.toggle('sel', !!(c.sel && c.sel.side === side && c.sel.id === id));
+    b.disabled = c.done.has(id);
+  });
+  all.forEach((b) => b.addEventListener('click', () => {
     const side = b.dataset.side, id = b.dataset.id;
+    if (c.done.has(id)) return;
     if (side === 'l') speak(full(BYID.get(id)));
-    if (!c.sel || c.sel.side === side) { c.sel = { side, id }; renderPairs(); return; }
+    if (!c.sel || c.sel.side === side) { c.sel = (c.sel && c.sel.side === side && c.sel.id === id) ? null : { side, id }; paint(); return; }
     if (c.sel.id === id) {
-      c.done.add(id); c.sel = null; renderPairs();
-      if (c.done.size === c.pairs.length) setTimeout(nextCard, 500);
+      c.done.add(id); c.sel = null; paint();
+      if (c.done.size === c.pairs.length) setTimeout(nextCard, 600);
     } else {
-      b.classList.add('wrong'); c.sel = null; setTimeout(renderPairs, 450);
+      const other = all.find((x) => x.dataset.side === c.sel.side && x.dataset.id === c.sel.id);
+      c.sel = null; paint();
+      [b, other].forEach((x) => x && x.classList.add('miss'));
+      setTimeout(() => [b, other].forEach((x) => x && x.classList.remove('miss')), 500);
     }
   }));
+  paint();
 }
 function renderSession() {
   const s = session; if (!s || !s.cur) return;
